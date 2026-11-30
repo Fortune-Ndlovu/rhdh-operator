@@ -491,3 +491,88 @@ plugins:
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "cannot resolve {{inherit}} reference")
 }
+
+func TestMergePluginsDataCollapsesEquivalentCatalogReferences(t *testing.T) {
+	t.Setenv(OperatorDPProcessingEnvVar, "false")
+
+	const base = `
+includes:
+  - dynamic-plugins.default.yaml
+plugins:
+  - package: ref://red-hat-developer-hub-backstage-plugin-intelligent-assistant
+    enabled: true
+    pluginConfig:
+      heading: flavour-default
+`
+
+	tests := []struct {
+		name            string
+		overlay         string
+		expectedPackage string
+		expectedHeading string
+	}{
+		{
+			name: "flavour ref:// + user {{inherit}}",
+			overlay: `
+plugins:
+  - package: oci://quay.io/rhdh/red-hat-developer-hub-backstage-plugin-intelligent-assistant:{{inherit}}
+    pluginConfig:
+      heading: user-override
+`,
+			expectedPackage: "oci://quay.io/rhdh/red-hat-developer-hub-backstage-plugin-intelligent-assistant:{{inherit}}",
+			expectedHeading: "user-override",
+		},
+		{
+			name: "flavour ref:// + user {{inherit}} with plugin path",
+			overlay: `
+plugins:
+  - package: oci://quay.io/rhdh/red-hat-developer-hub-backstage-plugin-intelligent-assistant:{{inherit}}!custom-path
+`,
+			expectedPackage: "oci://quay.io/rhdh/red-hat-developer-hub-backstage-plugin-intelligent-assistant:{{inherit}}!custom-path",
+			expectedHeading: "flavour-default",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			merged, err := MergePluginsData(base, tt.overlay)
+			require.NoError(t, err)
+
+			var config DynaPluginsConfig
+			require.NoError(t, yaml.Unmarshal([]byte(merged), &config))
+			require.Len(t, config.Plugins, 1, "default and user references to the same catalog plugin must collapse")
+
+			plugin := config.Plugins[0]
+			assert.Equal(t, tt.expectedPackage, plugin.Package)
+			assert.False(t, plugin.IsDisabled())
+			assert.Equal(t, []string{"dynamic-plugins.default.yaml"}, config.Includes)
+
+			// The overlay's pluginConfig wins; the flavour's is kept when the
+			// overlay does not override it.
+			assert.Equal(t, tt.expectedHeading, plugin.PluginConfig["heading"])
+		})
+	}
+}
+
+func TestMergePluginsDataKeepsDistinctCatalogReferences(t *testing.T) {
+	t.Setenv(OperatorDPProcessingEnvVar, "false")
+
+	const base = `
+plugins:
+  - package: ref://plugin-a
+    enabled: true
+`
+	const overlay = `
+plugins:
+  - package: ref://plugin-b
+    enabled: true
+`
+	merged, err := MergePluginsData(base, overlay)
+	require.NoError(t, err)
+
+	var config DynaPluginsConfig
+	require.NoError(t, yaml.Unmarshal([]byte(merged), &config))
+	assert.Len(t, config.Plugins, 2)
+	assert.NotNil(t, findPluginByPackage(config.Plugins, "ref://plugin-a"))
+	assert.NotNil(t, findPluginByPackage(config.Plugins, "ref://plugin-b"))
+}

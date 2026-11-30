@@ -406,46 +406,50 @@ func MergePluginsData(firstData, secondData string) (string, error) {
 	}
 	secondPluginsConfig.Plugins = resolvedPlugins
 
-	// Merge Plugins by package field
+	// Merge Plugins by package identity. Catalog references are keyed by the
+	// plugin name they resolve to, so a default written as ref://name and a user
+	// override written as oci://...:{{inherit}} for the same plugin produce one
+	// effective entry instead of a duplicate the init container rejects.
+	pluginMergeKey := func(plugin DynaPlugin) string {
+		if name := catalogReferenceName(plugin.Package); name != "" {
+			return "catalog:" + name
+		}
+		return "package:" + plugin.Package
+	}
 	pluginMap := make(map[string]DynaPlugin)
 	for _, plugin := range firstPluginsConfig.Plugins {
-		pluginMap[plugin.Package] = plugin
+		pluginMap[pluginMergeKey(plugin)] = plugin
 	}
 	for _, plugin := range secondPluginsConfig.Plugins {
+		key := pluginMergeKey(plugin)
 
-		if existingPlugin, found := pluginMap[plugin.Package]; found {
-			if plugin.PluginConfig != nil {
-				existingPlugin.PluginConfig = plugin.PluginConfig
+		if existingPlugin, found := pluginMap[key]; found {
+			// The overlay wins: keep its package form (including any !plugin-path
+			// or {{inherit}} marker) and copy only the fields it does not set.
+			mergedPlugin := plugin
+			if mergedPlugin.PluginConfig == nil {
+				mergedPlugin.PluginConfig = existingPlugin.PluginConfig
 			}
-			if plugin.Dependencies != nil {
-				if len(plugin.Dependencies) > 0 {
-					existingPlugin.Dependencies = plugin.Dependencies
-				} else {
-					// if dependencies is explicitly set to empty, clear it
-					existingPlugin.Dependencies = []PluginDependency{}
-				}
+			if mergedPlugin.Dependencies == nil {
+				mergedPlugin.Dependencies = existingPlugin.Dependencies
 			}
-			if plugin.Integrity != "" {
-				existingPlugin.Integrity = plugin.Integrity
+			if mergedPlugin.Integrity == "" {
+				mergedPlugin.Integrity = existingPlugin.Integrity
 			}
-			if plugin.Enabled != nil {
-				existingPlugin.Enabled = plugin.Enabled
-				// Drop a deprecated key inherited from the base, but preserve
-				// one explicitly declared alongside enabled in the overlay.
-				existingPlugin.Disabled = plugin.Disabled
-			} else if plugin.Disabled != nil {
+			switch {
+			case mergedPlugin.Enabled != nil:
+				// The overlay decides; keep a deprecated disabled key only when
+				// the overlay declared one alongside enabled.
+			case mergedPlugin.Disabled != nil:
 				// Preserve an explicitly supplied disabled value, including false.
-				existingPlugin.Disabled = plugin.Disabled
-				existingPlugin.Enabled = nil
-			} else {
-				// User added this plugin to overlay without specifying enabled/disabled
-				// Default to enabled
-				existingPlugin.Enabled = ptr.To(true)
-				existingPlugin.Disabled = nil
+			default:
+				// Added without enabled/disabled defaults to enabled.
+				mergedPlugin.Enabled = ptr.To(true)
+				mergedPlugin.Disabled = nil
 			}
-			pluginMap[plugin.Package] = existingPlugin
+			pluginMap[key] = mergedPlugin
 		} else {
-			pluginMap[plugin.Package] = plugin
+			pluginMap[key] = plugin
 		}
 	}
 	mergedPluginsConfig.Plugins = make([]DynaPlugin, 0, len(pluginMap))

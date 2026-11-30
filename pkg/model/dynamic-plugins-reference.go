@@ -257,6 +257,41 @@ func (p *DynaPlugin) Name() string {
 	return ""
 }
 
+// catalogReferenceName returns the catalog plugin name a package URL refers to,
+// or "" when the URL is not a catalog reference.
+//
+// Both supported reference forms resolve to the same catalog plugin by name:
+//
+//   - ref://plugin-name
+//   - oci://any-registry/plugin-name:{{inherit}} (optionally !plugin-path)
+//
+// The merge keys on this name so a flavour default written as ref:// and a user
+// override written as {{inherit}} collapse into one entry instead of reaching
+// the init container as two entries for the same OCI plugin, which it rejects.
+func catalogReferenceName(packageURL string) string {
+	if strings.HasPrefix(packageURL, refPrefix) {
+		name := strings.TrimPrefix(packageURL, refPrefix)
+		if idx := strings.Index(name, "!"); idx != -1 {
+			name = name[:idx]
+		}
+		return name
+	}
+
+	if !strings.Contains(packageURL, inheritSuffix) {
+		return ""
+	}
+
+	// Drop an explicit !plugin-path before extracting the inherited plugin name;
+	// Name() would otherwise return the path instead of the image name.
+	withoutPath := packageURL
+	if idx := strings.Index(withoutPath, "!"); idx != -1 {
+		withoutPath = withoutPath[:idx]
+	}
+	inherited := strings.Replace(withoutPath, inheritSuffix, "", 1)
+	plugin := DynaPlugin{Package: inherited}
+	return plugin.Name()
+}
+
 // stripVersionSuffix removes a trailing version suffix from a plugin name.
 // For example: backstage-plugin-foo-1.0.0 -> backstage-plugin-foo
 func stripVersionSuffix(name string) string {
