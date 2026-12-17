@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 
-ROOT = Path(__file__).resolve().parent.parent
+SCRIPT_DIR = Path(__file__).resolve().parent
 FAKE_TOOL = r'''#!/usr/bin/env python3
 import os, sys
 name = os.path.basename(sys.argv[0])
@@ -57,8 +57,9 @@ class ValidationFlowTest(unittest.TestCase):
         for name in ("git", "kubectl", "kind", "curl", "yq", "skopeo", "make"):
             (bindir / name).symlink_to(tool)
         control = self.root / "control"
-        (control / "scripts").mkdir(parents=True)
-        shutil.copyfile(ROOT / "scripts/fullsend_upgrade_candidate.py", control / "scripts/fullsend_upgrade_candidate.py")
+        control_scripts = control / ".fullsend/rhdh/scripts"
+        control_scripts.mkdir(parents=True)
+        shutil.copyfile(SCRIPT_DIR / "fullsend_upgrade_candidate.py", control_scripts / "fullsend_upgrade_candidate.py")
         (control / "hack").mkdir()
         calico = control / "hack/install-calico.sh"
         calico.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
@@ -84,7 +85,7 @@ class ValidationFlowTest(unittest.TestCase):
                         FAILURE_SUITE="upgrade", TRACE_FILE=str(self.root / "tests-run.txt"))
 
     def run_validation(self, **env):
-        return subprocess.run(["bash", str(ROOT / "scripts/fullsend_upgrade_validate.sh")],
+        return subprocess.run(["bash", str(SCRIPT_DIR / "fullsend_upgrade_validate.sh")],
                               env=dict(self.env, **env), capture_output=True, text=True, timeout=30)
 
     def test_reproduced_then_passed_writes_validation(self):

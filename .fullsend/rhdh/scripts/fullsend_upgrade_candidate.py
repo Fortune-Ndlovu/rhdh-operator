@@ -86,7 +86,7 @@ def check_git_paths(repo, patch, allowed_paths):
 
 
 def check_result(result, jira):
-    validator_path = Path(__file__).resolve().parent.parent / ".fullsend/rhdh/scripts/validate-operator-upgrade.py"
+    validator_path = Path(__file__).resolve().with_name("validate-operator-upgrade.py")
     spec = importlib.util.spec_from_file_location("upgrade_result_validator", validator_path)
     validator = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(validator)

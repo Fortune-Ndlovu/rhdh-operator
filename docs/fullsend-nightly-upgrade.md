@@ -100,9 +100,9 @@ exposed. The pilot never creates or edits Jira issues.
 ## Local checks
 
 ```sh
-PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_fullsend_upgrade_*.py' -v
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s .fullsend/rhdh/scripts -p 'test_fullsend_upgrade_*.py' -v
 actionlint .github/workflows/fullsend-nightly-upgrade.yaml .github/workflows/fullsend-upgrade-worker.yaml
-shellcheck scripts/fullsend_upgrade_validate.sh
+shellcheck .fullsend/rhdh/scripts/fullsend_upgrade_validate.sh
 fullsend lint operator-upgrade-diagnose --strict --fullsend-dir .fullsend
 ```
 

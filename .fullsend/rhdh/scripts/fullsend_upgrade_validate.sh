@@ -128,7 +128,7 @@ fi
 
 kind delete cluster --name "${cluster}"
 created=false
-python3 "${CONTROL_DIR}/scripts/fullsend_upgrade_candidate.py" check --repo "${CANDIDATE_DIR}" --patch "${CANDIDATE_PATCH}"
+python3 "${CONTROL_DIR}/.fullsend/rhdh/scripts/fullsend_upgrade_candidate.py" check --repo "${CANDIDATE_DIR}" --patch "${CANDIDATE_PATCH}"
 git -C "${CANDIDATE_DIR}" apply -- "${CANDIDATE_PATCH}"
 (cd "${CANDIDATE_DIR}" && env -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STATE \
   -u GITHUB_STEP_SUMMARY -u GH_TOKEN -u GITHUB_TOKEN CONTAINER_ENGINE=docker \

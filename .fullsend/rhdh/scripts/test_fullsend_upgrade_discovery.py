@@ -71,7 +71,7 @@ class DiscoveryTest(unittest.TestCase):
             self.select([job()], replay)
 
     def test_nightly_main_only_input_preserves_release_matrix(self):
-        workflow = (Path(__file__).resolve().parent.parent /
+        workflow = (Path(__file__).resolve().parents[3] /
                     ".github/workflows/nightly-upgrade-test.yaml").read_text(encoding="utf-8")
         match = re.search(r"fromJSON\(inputs\.main_only\s*&&\s*'([^']+)'\s*\|\|\s*'([^']+)'\)",
                           workflow, re.DOTALL)
