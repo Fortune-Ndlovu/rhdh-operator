@@ -19,12 +19,13 @@ REPOSITORY = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 def validate_metadata(data, env, patch_bytes, result_bytes):
     required = {"repository", "run_id", "attempt", "job_id", "from_branch", "to_branch",
-                "target_sha", "source_sha", "patch_sha256", "result_sha256", "classification"}
+                "target_sha", "source_sha", "patch_sha256", "result_sha256", "classification", "suite"}
     if not isinstance(data, dict) or set(data) != required:
         raise ValueError("invalid validation metadata")
     expected = {"repository": env["GITHUB_REPOSITORY"], "run_id": int(env["UPGRADE_RUN_ID"]),
                 "attempt": int(env["UPGRADE_RUN_ATTEMPT"]), "job_id": int(env["UPGRADE_JOB_ID"]),
-                "from_branch": env["UPGRADE_FROM_BRANCH"], "to_branch": env["UPGRADE_TO_BRANCH"]}
+                "from_branch": env["UPGRADE_FROM_BRANCH"], "to_branch": env["UPGRADE_TO_BRANCH"],
+                "suite": env["FAILURE_SUITE"]}
     if any(data[key] != value for key, value in expected.items()):
         raise ValueError("validation belongs to a different run or branch pair")
     if (not REPOSITORY.fullmatch(data["repository"]) or data["to_branch"] != env["DEFAULT_BRANCH"]
@@ -36,6 +37,8 @@ def validate_metadata(data, env, patch_bytes, result_bytes):
         raise ValueError("validation does not match the diagnosis job")
     if data["classification"] != "operator_regression":
         raise ValueError("diagnosis is not eligible for a fix")
+    if data["suite"] not in ("upgrade", "nightly_e2e"):
+        raise ValueError("unknown validation suite")
     if hashlib.sha256(patch_bytes).hexdigest() != data["patch_sha256"]:
         raise ValueError("candidate differs from validated patch")
     if hashlib.sha256(result_bytes).hexdigest() != data["result_sha256"]:
@@ -84,7 +87,7 @@ def main():
     run("git", "add", "--", *paths, cwd=repo_dir)
     run("git", "-c", "user.name=github-actions[bot]", "-c",
         "user.email=41898282+github-actions[bot]@users.noreply.github.com",
-        "commit", "-m", "fix: address nightly operator upgrade failure", cwd=repo_dir)
+        "commit", "-m", "fix: address nightly operator failure", cwd=repo_dir)
     run("gh", "auth", "setup-git")
     run("git", "push", "origin", f"HEAD:refs/heads/{branch}", cwd=repo_dir)
     # Refuse to open a PR if the base changed during the push. The new branch is
@@ -97,13 +100,16 @@ def main():
     validation_url = f"{server}/{metadata['repository']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
     quoted_summary = "\n".join("> " + html.escape(line).replace("@", "@\u200b")
                                for line in summary.strip().splitlines())
-    body = ("## Nightly upgrade failure\n\n"
+    suite_description = (f"Upgrade: `{metadata['from_branch']}` → `{metadata['to_branch']}`"
+                         if metadata["suite"] == "upgrade" else f"Nightly E2E: `{metadata['to_branch']}`")
+    test_command = "make test-e2e-upgrade" if metadata["suite"] == "upgrade" else "make test-e2e"
+    body = ("## Nightly operator failure\n\n"
             f"Agent diagnosis (verify during review):\n\n{quoted_summary}\n\n"
             f"- Failed run: {run_url} (attempt {metadata['attempt']}, job {metadata['job_id']})\n"
-            f"- Upgrade: `{metadata['from_branch']}` → `{metadata['to_branch']}`\n"
+            f"- {suite_description}\n"
             f"- Classification: `{metadata['classification']}`\n"
             f"- Source / target commits: `{metadata['source_sha']}` / `{metadata['target_sha']}`\n"
-            f"- Validation: {validation_url} — baseline failed and candidate passed `make test-e2e-upgrade`.\n\n"
+            f"- Validation: {validation_url} — baseline failed and candidate passed `{test_command}`.\n\n"
             "Source and target revisions were resolved after the failed run; image tags may have moved.\n\n"
             "This draft requires human review.\n")
     if result.get("related_jira"):
@@ -113,7 +119,7 @@ def main():
     body_file.write_text(body, encoding="utf-8")
     url = run("gh", "pr", "create", "--repo", metadata["repository"], "--head", branch,
               "--base", metadata["to_branch"], "--draft", "--title",
-              "fix: address nightly operator upgrade failure", "--body-file", str(body_file))
+              "fix: address nightly operator failure", "--body-file", str(body_file))
     print(f"Opened draft PR: {url}")
 
 

@@ -3,6 +3,11 @@ name: Nightly checks (Upgrade)
 on:
   # workflow_dispatch so that it can be triggered manually if needed
   workflow_dispatch:
+    inputs:
+      main_only:
+        description: 'Smoke test main to main instead of the release upgrade matrix'
+        type: boolean
+        default: false
   schedule:
     - cron: "55 23 * * *"
 
@@ -11,17 +16,16 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
+      # main -> main is an opt-in smoke test, not a supported release upgrade path.
+      # Normal scheduled and manual runs keep the adjacent release paths.
       matrix:
-        # Only adjacent upgrade paths are supported; skipping versions is not recommended.
-        include:
-          - from_branch: release-1.8
-            to_branch: release-1.9
-          - from_branch: release-1.9
-            to_branch: release-1.10
-          - from_branch: release-1.10
-            to_branch: release-2.1
-          - from_branch: release-2.1
-            to_branch: main
+        include: >-
+          ${{ fromJSON(inputs.main_only && '[{"from_branch":"main","to_branch":"main"}]' || '[
+            {"from_branch":"release-1.8","to_branch":"release-1.9"},
+            {"from_branch":"release-1.9","to_branch":"release-1.10"},
+            {"from_branch":"release-1.10","to_branch":"release-2.1"},
+            {"from_branch":"release-2.1","to_branch":"main"}
+          ]') }}
 
     name: 'E2E Upgrade: ${{ matrix.from_branch }} => ${{ matrix.to_branch }}'
     concurrency:
@@ -53,20 +57,20 @@ jobs:
           distLocation="dist/rhdh/install.yaml"
 
           FROM_OPERATOR_MANIFEST="https://raw.githubusercontent.com/${{ github.repository }}/refs/heads/${{ matrix.from_branch }}/${distLocation}"
-          echo "FROM_OPERATOR_MANIFEST=${FROM_OPERATOR_MANIFEST}" >> $GITHUB_ENV
+          echo "FROM_OPERATOR_MANIFEST=${FROM_OPERATOR_MANIFEST}" >> "$GITHUB_ENV"
           FROM_OPERATOR_IMAGE=$(curl --proto '=https' --proto-redir '=https' -fsSL "${FROM_OPERATOR_MANIFEST}" | yq 'select(.kind == "Deployment" and .metadata.labels.app == "rhdh-operator") | .spec.template.spec.containers[0].image')
-          echo "FROM_OPERATOR_IMAGE=${FROM_OPERATOR_IMAGE}" >> $GITHUB_ENV
+          echo "FROM_OPERATOR_IMAGE=${FROM_OPERATOR_IMAGE}" >> "$GITHUB_ENV"
 
           TO_OPERATOR_MANIFEST="https://raw.githubusercontent.com/${{ github.repository }}/refs/heads/${{ matrix.to_branch }}/${distLocation}"
-          echo "TO_OPERATOR_MANIFEST=${TO_OPERATOR_MANIFEST}" >> $GITHUB_ENV
+          echo "TO_OPERATOR_MANIFEST=${TO_OPERATOR_MANIFEST}" >> "$GITHUB_ENV"
           TO_OPERATOR_IMAGE=$(curl --proto '=https' --proto-redir '=https' -fsSL "${TO_OPERATOR_MANIFEST}" | yq 'select(.kind == "Deployment" and .metadata.labels.app == "rhdh-operator") | .spec.template.spec.containers[0].image')
-          echo "TO_OPERATOR_IMAGE=${TO_OPERATOR_IMAGE}" >> $GITHUB_ENV
+          echo "TO_OPERATOR_IMAGE=${TO_OPERATOR_IMAGE}" >> "$GITHUB_ENV"
 
       - name: Check if operator images exist in remote registry
         id: operator-image-existence-checker
         run: |
-          echo "FROM_OPERATOR_IMAGE_EXISTS=$(skopeo inspect "docker://${{ env.FROM_OPERATOR_IMAGE }}" > /dev/null && echo "true" || echo "false")" >> $GITHUB_OUTPUT
-          echo "TO_OPERATOR_IMAGE_EXISTS=$(skopeo inspect "docker://${{ env.TO_OPERATOR_IMAGE }}" > /dev/null && echo "true" || echo "false")" >> $GITHUB_OUTPUT
+          echo "FROM_OPERATOR_IMAGE_EXISTS=$(skopeo inspect "docker://${{ env.FROM_OPERATOR_IMAGE }}" > /dev/null && echo "true" || echo "false")" >> "$GITHUB_OUTPUT"
+          echo "TO_OPERATOR_IMAGE_EXISTS=$(skopeo inspect "docker://${{ env.TO_OPERATOR_IMAGE }}" > /dev/null && echo "true" || echo "false")" >> "$GITHUB_OUTPUT"
 
       - name: Display warning if any of the operator images were not found
         if: ${{ (steps.operator-image-existence-checker.outputs.FROM_OPERATOR_IMAGE_EXISTS == 'false' || steps.operator-image-existence-checker.outputs.TO_OPERATOR_IMAGE_EXISTS == 'false') }}

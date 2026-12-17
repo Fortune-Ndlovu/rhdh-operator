@@ -27,10 +27,13 @@ elif name == "yq" and "-i" not in args:
     print("registry.example.test/operator:old")
 elif name == "skopeo":
     print("sha256:" + "c" * 64)
-elif name == "make" and "test-e2e-upgrade" in args:
+elif name == "make" and ("test-e2e-upgrade" in args or "test-e2e" in args):
     candidate = "candidate" in os.environ["IMG"]
+    if "test-e2e" in args and (os.environ.get("BACKSTAGE_OPERATOR_TESTS_K8S_CREATE_INGRESS") != "true"
+                               or "TO_OPERATOR_MANIFEST" in os.environ):
+        sys.exit(3)
     with open(os.environ["TRACE_FILE"], "a", encoding="utf-8") as stream:
-        stream.write(os.getcwd() + "\n" + os.environ["TO_OPERATOR_MANIFEST"] + "\n")
+        stream.write(os.getcwd() + "\n" + os.environ["OPERATOR_MANIFEST"] + "\n" + args[0] + "\n")
     if not candidate and os.environ.get("BASELINE_PASSES") != "1":
         print("[FAIL] Operator upgrade with existing instances")
         print("distinctive failure message")
@@ -78,7 +81,7 @@ class ValidationFlowTest(unittest.TestCase):
                         RESULT_FILE=str(result), ORIGINAL_LOG=str(original), VALIDATED_DIR=str(self.root / "validated"),
                         UPGRADE_RUN_ID="42", UPGRADE_RUN_ATTEMPT="1", UPGRADE_JOB_ID="7",
                         UPGRADE_FROM_BRANCH="release-2.1", UPGRADE_TO_BRANCH="main", SOURCE_SHA="b" * 40,
-                        TRACE_FILE=str(self.root / "tests-run.txt"))
+                        FAILURE_SUITE="upgrade", TRACE_FILE=str(self.root / "tests-run.txt"))
 
     def run_validation(self, **env):
         return subprocess.run(["bash", str(ROOT / "scripts/fullsend_upgrade_validate.sh")],
@@ -91,9 +94,18 @@ class ValidationFlowTest(unittest.TestCase):
         self.assertEqual(data["target_sha"], "a" * 40)
         self.assertEqual(data["source_sha"], "b" * 40)
         runs = (self.root / "tests-run.txt").read_text(encoding="utf-8").splitlines()
-        self.assertEqual(runs[0], runs[2])  # Both runs use the unchanged test checkout.
+        self.assertEqual(runs[0], runs[3])  # Both runs use the unchanged test checkout.
         self.assertIn("baseline/dist/", runs[1])
-        self.assertIn("candidate/dist/", runs[3])
+        self.assertIn("candidate/dist/", runs[4])
+        self.assertEqual(runs[2::3], ["test-e2e-upgrade", "test-e2e-upgrade"])
+
+    def test_nightly_uses_regular_e2e_suite(self):
+        result = self.run_validation(FAILURE_SUITE="nightly_e2e")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        data = json.loads((self.root / "validated/validation.json").read_text(encoding="utf-8"))
+        self.assertEqual(data["suite"], "nightly_e2e")
+        runs = (self.root / "tests-run.txt").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(runs[2::3], ["test-e2e", "test-e2e"])
 
     def test_baseline_must_fail_and_candidate_must_pass(self):
         for options in ({"BASELINE_PASSES": "1"}, {"CANDIDATE_FAILS": "1"}):
@@ -101,6 +113,11 @@ class ValidationFlowTest(unittest.TestCase):
                 result = self.run_validation(**options)
                 self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertFalse((self.root / "validated/validation.json").exists())
+
+    def test_unknown_suite_cannot_write_validation(self):
+        result = self.run_validation(FAILURE_SUITE="unknown")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.root / "validated/validation.json").exists())
 
 
 if __name__ == "__main__":

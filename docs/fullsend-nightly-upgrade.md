@@ -1,7 +1,7 @@
-# Fullsend nightly upgrade fix pilot
+# Fullsend nightly operator fix pilot
 
-This pilot is intended to turn an operator regression in a failed nightly upgrade
-into a **draft** PR, after reproducing the failure and testing the proposed fix.
+This pilot is intended to turn an operator regression in a failed nightly E2E
+test into a **draft** PR, after reproducing the failure and testing the proposed fix.
 The new fix path has not yet been exercised end to end. Do not enable automatic
 fixes until a maintainer has reviewed the runner isolation and tested the full
 flow in a disposable repository.
@@ -9,10 +9,19 @@ flow in a disposable repository.
 ## How it works
 
 `.github/workflows/fullsend-nightly-upgrade.yaml` inspects failed `Nightly checks
-(Upgrade)` runs when `FULLSEND_OPERATOR_UPGRADE_ENABLED=true`. It selects only
-jobs whose upgrade-test step failed and keeps the run, attempt, job, and branch
-pair. Failed setup steps and missing evidence go to human triage. Each selected
+(Upgrade)` and `Nightly checks` runs when `FULLSEND_OPERATOR_UPGRADE_ENABLED=true`.
+It currently selects only failures in the E2E test step of either workflow,
+and keeps the run, attempt, job, suite and branch or branch pair. Failed setup
+steps, lint, unit and integration tests, and missing evidence are recorded in the workflow
+summary; they do not automatically notify or assign anyone. Each selected
 job gets a separate worker in `.github/workflows/fullsend-upgrade-worker.yaml`.
+For a controlled test, a maintainer can also manually dispatch this workflow
+with `failed_run_id`, such as Parasol run `37719916746`. The workflow fetches
+and checks the run and its jobs from GitHub; a supplied run must be a completed,
+failed nightly from the same repository's default branch. Manual replay uses
+the same opt-in, classification, reproduction and draft-publication rules as
+automatic discovery. This is not a guarantee that an old failure will still
+reproduce or result in a PR.
 
 Fullsend diagnoses the log and may propose a patch. The runner accepts only
 changes to existing non-test Go files in `internal/controller/` or `pkg/`.
@@ -22,11 +31,13 @@ human. An agent classification alone is not evidence of a valid fix.
 With the separate `FULLSEND_OPERATOR_UPGRADE_FIX_ENABLED=true` opt-in, and only
 for a target equal to the repository's default branch, a read-only validation
 job builds baseline and candidate images. It creates a fresh Kind cluster for
-each and runs the unchanged baseline upgrade tests against each image. The
+each and runs the unchanged baseline E2E suite against each image: `make
+test-e2e-upgrade` for upgrade failures, or `make test-e2e` for regular nightly
+E2E failures. The
 baseline must fail with a literal signature found in the original log; the
 candidate must pass with at least one test executed. The source manifest is
 resolved to a commit, and its operator image is pinned to a digest for both
-runs. Missing evidence, an unreproduced failure, or a failed test stops the
+runs for the upgrade suite. Missing evidence, an unreproduced failure, or a failed test stops the
 path without a PR. The source and target commits are resolved after the original
 nightly, so neither those commits nor the source image digest prove what the
 original nightly used. Human review must check that limitation.
@@ -55,6 +66,9 @@ exposed. The pilot never creates or edits Jira issues.
 
 - Release-branch fixes are handed off: no approval rule has been agreed for
   them. The default-branch-only check is also enforced by the publisher.
+- The normal nightly's lint, unit-test and integration-test failures are not
+  yet eligible for automatic fixes. Supporting them requires reproducing and
+  validating the specific failed check, not substituting an unrelated E2E test.
 - The candidate is untrusted code. The validation job has only read access and
   no Jira or publishing credentials, but it runs on a GitHub-hosted runner with
   Kind and Docker. Runner and cluster isolation must be reviewed before the fix
@@ -65,7 +79,15 @@ exposed. The pilot never creates or edits Jira issues.
 - The nightly and this worker both require the named branches in the repository
   running the workflow. At the time of this change, `rhdh-parasol/rhdh-operator`
   has no `release-*` branches, so its nightly matrix cannot exercise these paths
-  until those branches are supplied or the pilot design is changed.
+  until those branches are supplied or the pilot design is changed. Release
+  branches are **not** needed for a controlled `main` → `main` smoke test. The
+  nightly workflow provides a manual `main_only` input for that test; scheduled
+  runs still use the release matrix. A successful run will not start the agent,
+  and the smoke test does not prove a release-to-release upgrade works. The
+  workflow and agent must be available in the repository before this can be
+  tested there.
+- When the agent cannot make a fix, the workflow records the outcome in Actions;
+  it does not notify, assign, or create a ticket for a maintainer.
 - Remove or set `FULLSEND_OPERATOR_UPGRADE_ENABLED=false` to stop new discovery;
   cancel an active Actions run to stop work already started. The separate
   `/fs-fix-stop` PR command does not cancel this workflow. Remove or set

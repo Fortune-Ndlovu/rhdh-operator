@@ -6,9 +6,10 @@ set -euo pipefail
 : "${RUNNER_TEMP:?}" "${CONTROL_DIR:?}" "${BASELINE_DIR:?}" "${CANDIDATE_DIR:?}"
 : "${CANDIDATE_PATCH:?}" "${RESULT_FILE:?}" "${ORIGINAL_LOG:?}" "${VALIDATED_DIR:?}"
 : "${UPGRADE_RUN_ID:?}" "${UPGRADE_RUN_ATTEMPT:?}" "${UPGRADE_JOB_ID:?}"
-: "${UPGRADE_FROM_BRANCH:?}" "${UPGRADE_TO_BRANCH:?}" "${SOURCE_SHA:?}"
+: "${UPGRADE_FROM_BRANCH:?}" "${UPGRADE_TO_BRANCH:?}" "${SOURCE_SHA:?}" "${FAILURE_SUITE:?}"
 [[ "${GITHUB_ACTIONS}" == true && "${SOURCE_SHA}" =~ ^[0-9a-f]{40}$ ]]
 [[ "${GITHUB_RUN_ID}" =~ ^[0-9]+$ && "${UPGRADE_JOB_ID}" =~ ^[0-9]+$ ]]
+[[ "${FAILURE_SUITE}" == upgrade || "${FAILURE_SUITE}" == nightly_e2e ]]
 
 # This runner must not use its inherited kubeconfig or a shared cluster.
 export KUBECONFIG="${RUNNER_TEMP}/fullsend-upgrade.kubeconfig"
@@ -30,15 +31,17 @@ signature=$(python3 -c 'import json,sys; x=json.load(open(sys.argv[1])); print(x
 [[ ${#signature} -ge 12 && ${#signature} -le 300 && "${signature}" != *$'\n'* ]]
 grep -Fq -- "${signature}" "${ORIGINAL_LOG}" || { echo 'Original log does not contain the failure signature'; exit 1; }
 
-source_url="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${SOURCE_SHA}/dist/rhdh/install.yaml"
-source_manifest="${RUNNER_TEMP}/source-operator-manifest.yaml"
-curl --proto '=https' --proto-redir '=https' -fsSL "${source_url}" > "${source_manifest}"
-from_image=$(yq 'select(.kind == "Deployment" and .metadata.labels.app == "rhdh-operator") | .spec.template.spec.containers[0].image' "${source_manifest}")
-[[ -n "${from_image}" && "${from_image}" != null ]]
-digest=$(skopeo inspect --format '{{.Digest}}' "docker://${from_image}")
-[[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]
-# Pin the source image as well as the manifest so the two runs use the same image.
-FROM_IMAGE_REF=$(python3 - "${from_image}" "${digest}" <<'PY'
+source_manifest=""
+if [[ "${FAILURE_SUITE}" == upgrade ]]; then
+  source_url="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${SOURCE_SHA}/dist/rhdh/install.yaml"
+  source_manifest="${RUNNER_TEMP}/source-operator-manifest.yaml"
+  curl --proto '=https' --proto-redir '=https' -fsSL "${source_url}" > "${source_manifest}"
+  from_image=$(yq 'select(.kind == "Deployment" and .metadata.labels.app == "rhdh-operator") | .spec.template.spec.containers[0].image' "${source_manifest}")
+  [[ -n "${from_image}" && "${from_image}" != null ]]
+  digest=$(skopeo inspect --format '{{.Digest}}' "docker://${from_image}")
+  [[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]
+  # Pin the source image as well as the manifest so the two runs use the same image.
+  FROM_IMAGE_REF=$(python3 - "${from_image}" "${digest}" <<'PY'
 import sys
 ref = sys.argv[1].split('@', 1)[0]
 last = ref.rsplit('/', 1)[-1]
@@ -46,9 +49,10 @@ if ':' in last:
     ref = ref.rsplit(':', 1)[0]
 print(ref + '@' + sys.argv[2])
 PY
-)
-export FROM_IMAGE_REF
-yq -i '(select(.kind == "Deployment" and .metadata.labels.app == "rhdh-operator") | .spec.template.spec.containers[0].image) = strenv(FROM_IMAGE_REF)' "${source_manifest}"
+  )
+  export FROM_IMAGE_REF
+  yq -i '(select(.kind == "Deployment" and .metadata.labels.app == "rhdh-operator") | .spec.template.spec.containers[0].image) = strenv(FROM_IMAGE_REF)' "${source_manifest}"
+fi
 
 config="${RUNNER_TEMP}/fullsend-upgrade-kind.yaml"
 cat > "${config}" <<'EOF'
@@ -80,14 +84,25 @@ start_cluster() {
 
 run_test() {
   local test_dir="$1" manifest_dir="$2" image="$3"
+  local target=test-e2e-upgrade
+  local -a suite_env=()
+  if [[ "${FAILURE_SUITE}" == nightly_e2e ]]; then
+    target=test-e2e
+    suite_env=(BACKSTAGE_OPERATOR_TESTS_K8S_CREATE_INGRESS=true
+      BACKSTAGE_OPERATOR_TESTS_K8S_INGRESS_DOMAIN=127.0.0.1.sslip.io
+      "BACKSTAGE_OPERATOR_TESTS_APP_REACHABILITY_TIMEOUT=${NIGHTLY_REACHABILITY_TIMEOUT:-}")
+  else
+    suite_env=("FROM_OPERATOR_MANIFEST=${source_manifest}"
+      "TO_OPERATOR_MANIFEST=${manifest_dir}/dist/rhdh/install.yaml")
+  fi
   # Do not pass the runner's output and environment file paths to candidate code.
   (cd "${test_dir}" && env -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STATE \
     -u GITHUB_STEP_SUMMARY -u GH_TOKEN -u GITHUB_TOKEN \
     CONTAINER_ENGINE=docker BACKSTAGE_OPERATOR_TESTS_PLATFORM=kind \
     BACKSTAGE_OPERATOR_TESTS_KIND_CLUSTER="${cluster}" PROFILE=rhdh \
-    FROM_OPERATOR_MANIFEST="${source_manifest}" TO_OPERATOR_MANIFEST="${manifest_dir}/dist/rhdh/install.yaml" \
+    "${suite_env[@]}" \
     OPERATOR_MANIFEST="${manifest_dir}/dist/rhdh/install.yaml" IMG="${image}" \
-    make test-e2e-upgrade)
+    make "${target}")
 }
 
 baseline_image="localhost/rhdh-operator:fullsend-baseline-${GITHUB_RUN_ID}-${UPGRADE_JOB_ID}"
@@ -100,10 +115,14 @@ set +e
 run_test "${BASELINE_DIR}" "${BASELINE_DIR}" "${baseline_image}" >"${RUNNER_TEMP}/upgrade-baseline.log" 2>&1
 baseline_status=$?
 set -e
+expected_failure='[FAIL]'
+if [[ "${FAILURE_SUITE}" == upgrade ]]; then
+  expected_failure='[FAIL] Operator upgrade with existing instances'
+fi
 if [[ "${baseline_status}" -eq 0 ]] || \
-   ! grep -Fq '[FAIL] Operator upgrade with existing instances' "${RUNNER_TEMP}/upgrade-baseline.log" || \
+   ! grep -Fq "${expected_failure}" "${RUNNER_TEMP}/upgrade-baseline.log" || \
    ! grep -Fq -- "${signature}" "${RUNNER_TEMP}/upgrade-baseline.log"; then
-  echo 'Baseline did not reproduce the same upgrade failure; hand off without a PR.'
+  echo 'Baseline did not reproduce the same E2E failure; hand off without a PR.'
   exit 1
 fi
 
@@ -119,7 +138,7 @@ kind load docker-image --name "${cluster}" "${candidate_image}"
 # Use the unchanged baseline test checkout, not candidate-controlled test code.
 run_test "${BASELINE_DIR}" "${CANDIDATE_DIR}" "${candidate_image}" >"${RUNNER_TEMP}/upgrade-candidate.log" 2>&1
 if ! grep -Eq 'SUCCESS! -- [1-9][0-9]* Passed \| 0 Failed \| 0 Pending' "${RUNNER_TEMP}/upgrade-candidate.log"; then
-  echo 'Candidate did not produce an executed, passing upgrade spec; hand off without a PR.'
+  echo 'Candidate did not produce an executed, passing E2E spec; hand off without a PR.'
   exit 1
 fi
 [[ "$(sha256sum "${CANDIDATE_PATCH}" | cut -d' ' -f1)" == "${patch_sha}" ]]
@@ -137,8 +156,8 @@ data = {'repository': e['GITHUB_REPOSITORY'], 'run_id': int(e['UPGRADE_RUN_ID'])
         'from_branch': e['UPGRADE_FROM_BRANCH'], 'to_branch': e['UPGRADE_TO_BRANCH'],
         'target_sha': e['TARGET_SHA'], 'source_sha': e['SOURCE_SHA'],
         'patch_sha256': e['PATCH_SHA256'], 'result_sha256': e['RESULT_SHA256'],
-        'classification': classification}
+        'classification': classification, 'suite': e['FAILURE_SUITE']}
 with open(sys.argv[1], 'w', encoding='utf-8') as stream:
     json.dump(data, stream)
 PY
-echo 'Baseline reproduced; candidate passed the upgrade test.'
+echo 'Baseline reproduced; candidate passed the selected E2E test.'

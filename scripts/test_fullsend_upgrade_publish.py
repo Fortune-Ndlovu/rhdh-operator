@@ -18,13 +18,13 @@ class PublicationTest(unittest.TestCase):
         self.env = {"GITHUB_REPOSITORY": "org/repo", "UPGRADE_RUN_ID": "42",
                     "UPGRADE_RUN_ATTEMPT": "1", "UPGRADE_JOB_ID": "7",
                     "UPGRADE_FROM_BRANCH": "release-2.1", "UPGRADE_TO_BRANCH": "main",
-                    "DEFAULT_BRANCH": "main"}
+                    "DEFAULT_BRANCH": "main", "FAILURE_SUITE": "upgrade"}
         self.metadata = {"repository": "org/repo", "run_id": 42, "attempt": 1,
                          "job_id": 7, "from_branch": "release-2.1", "to_branch": "main",
                          "target_sha": "a" * 40, "source_sha": "b" * 40,
                          "patch_sha256": hashlib.sha256(self.patch).hexdigest(),
                          "result_sha256": hashlib.sha256(self.result).hexdigest(),
-                         "classification": "operator_regression"}
+                         "classification": "operator_regression", "suite": "upgrade"}
         self.env.update(EXPECTED_TARGET_SHA=self.metadata["target_sha"],
                         EXPECTED_SOURCE_SHA=self.metadata["source_sha"],
                         EXPECTED_PATCH_SHA=self.metadata["patch_sha256"],
@@ -37,6 +37,7 @@ class PublicationTest(unittest.TestCase):
         for key, value in [("run_id", 43), ("target_sha", "bad"), ("source_sha", "bad"),
                            ("to_branch", "release-2.1"), ("classification", "image"),
                            ("classification", "test_bug"),
+                           ("suite", "unknown"),
                            ("patch_sha256", "0" * 64), ("result_sha256", "0" * 64),
                            ("repository", "other/repo")]:
             data = dict(self.metadata)
@@ -49,6 +50,13 @@ class PublicationTest(unittest.TestCase):
         data = dict(self.metadata, to_branch="release-2.1")
         with self.assertRaises(ValueError):
             validate_metadata(data, env, self.patch, self.result)
+
+    def test_accepts_nightly_suite_and_binds_it_to_the_job(self):
+        data = dict(self.metadata, suite="nightly_e2e")
+        env = dict(self.env, FAILURE_SUITE="nightly_e2e")
+        validate_metadata(data, env, self.patch, self.result)
+        with self.assertRaises(ValueError):
+            validate_metadata(data, self.env, self.patch, self.result)
 
     def test_publish_is_draft_and_checks_base_before_push(self):
         with tempfile.TemporaryDirectory() as temp:

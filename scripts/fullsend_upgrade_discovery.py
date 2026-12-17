@@ -9,7 +9,9 @@ import sys
 
 
 WORKFLOW = ".github/workflows/nightly-upgrade-test.yaml"
+NIGHTLY_WORKFLOW = ".github/workflows/nightly.yaml"
 JOB = re.compile(r"^E2E Upgrade: (release-\d+\.\d+|main) => (release-\d+\.\d+|main)$")
+NIGHTLY_JOB = re.compile(r"^Nightly Tests on (release-\d+\.\d+|main)$")
 
 
 def select_jobs(event, repository, default_branch, pages):
@@ -19,7 +21,7 @@ def select_jobs(event, repository, default_branch, pages):
         event.get("action") != "completed"
         or run.get("status") != "completed"
         or run.get("conclusion") != "failure"
-        or run.get("path") != WORKFLOW
+        or run.get("path") not in (WORKFLOW, NIGHTLY_WORKFLOW)
         or (run.get("repository") or {}).get("full_name") != repository
         or (run.get("head_repository") or {}).get("full_name") != repository
         or run.get("head_branch") != default_branch
@@ -47,24 +49,44 @@ def select_jobs(event, repository, default_branch, pages):
         if job.get("conclusion") != "failure":
             continue
         name, job_id = job.get("name", ""), job.get("id")
-        match = JOB.fullmatch(name) if isinstance(name, str) else None
+        job_pattern = JOB if run["path"] == WORKFLOW else NIGHTLY_JOB
+        match = job_pattern.fullmatch(name) if isinstance(name, str) else None
         if not match or type(job_id) is not int or job_id < 1 or job_id in seen:
             raise ValueError("unrecognised or duplicate failed job")
         seen.add(job_id)
-        source, target = match.groups()
-        expected_step = f"Run E2E tests (RHDH Operator Upgrade path: {source} => {target})"
+        if run["path"] == WORKFLOW:
+            source, target = match.groups()
+            suite = "upgrade"
+            expected_step = f"Run E2E tests (RHDH Operator Upgrade path: {source} => {target})"
+        else:
+            source = target = match.group(1)
+            suite = "nightly_e2e"
+            expected_step = "Run E2E tests"
         steps = job.get("steps")
         if not isinstance(steps, list):
             raise ValueError("failed job has no step evidence")
         failed = [s.get("name") for s in steps if s.get("conclusion") == "failure"]
         if expected_step not in failed:
-            handoffs.append(f"{source} => {target}: failed outside the upgrade test; needs human triage")
+            label = f"{source} => {target}" if suite == "upgrade" else target
+            handoffs.append(f"{label}: failed outside the supported E2E test; needs human triage")
             continue
         selected.append({"run_id": run_id, "attempt": attempt, "job_id": job_id,
-                         "from_branch": source, "to_branch": target})
+                         "from_branch": source, "to_branch": target, "suite": suite})
     if not seen:
         handoffs.append("Run failed but no failed matrix job could be identified; needs human triage")
     return selected, handoffs
+
+
+def resolve_event(event, event_name, repository, failed_run_id, fetch_run):
+    """A manual replay gets its event from GitHub, never from supplied job data."""
+    if event_name == "workflow_run":
+        return event
+    if event_name != "workflow_dispatch" or not re.fullmatch(r"[1-9][0-9]*", failed_run_id):
+        raise ValueError("invalid manual replay request")
+    run = fetch_run(f"repos/{repository}/actions/runs/{failed_run_id}")
+    if not isinstance(run, dict) or type(run.get("id")) is not int or run["id"] != int(failed_run_id):
+        raise ValueError("manual replay run identity mismatch")
+    return {"action": "completed", "workflow_run": run}
 
 
 def main():
@@ -73,6 +95,10 @@ def main():
     repository = os.environ["GITHUB_REPOSITORY"]
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
         raise ValueError("invalid repository")
+    def fetch_run(path):
+        return json.loads(subprocess.check_output(["gh", "api", path], text=True))
+    event = resolve_event(event, os.environ["GITHUB_EVENT_NAME"], repository,
+                          os.environ.get("FAILED_RUN_ID", ""), fetch_run)
     run = event.get("workflow_run") or {}
     run_id, attempt = run.get("id"), run.get("run_attempt")
     if type(run_id) is not int or run_id < 1 or type(attempt) is not int or attempt < 1:

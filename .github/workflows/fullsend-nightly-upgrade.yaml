@@ -1,6 +1,12 @@
 name: Fullsend nightly upgrade fixes
 
 on:
+  workflow_dispatch:
+    inputs:
+      failed_run_id:
+        description: 'Replay a completed failed nightly run from this repository'
+        required: true
+        type: string
   pull_request:
     paths:
       - .github/workflows/fullsend-nightly-upgrade.yaml
@@ -10,7 +16,7 @@ on:
       - scripts/test_fullsend_upgrade_*.py
       - .github/workflows/fullsend-upgrade-worker.yaml
   workflow_run:
-    workflows: ["Nightly checks (Upgrade)"]
+    workflows: ["Nightly checks (Upgrade)", "Nightly checks"]
     types: [completed]
 
 permissions: {}
@@ -30,9 +36,9 @@ jobs:
 
   discover:
     if: >-
-      github.event_name == 'workflow_run' &&
-      github.event.workflow_run.conclusion == 'failure' &&
-      vars.FULLSEND_OPERATOR_UPGRADE_ENABLED == 'true'
+      vars.FULLSEND_OPERATOR_UPGRADE_ENABLED == 'true' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'failure'))
     runs-on: ubuntu-24.04
     permissions:
       actions: read
@@ -50,6 +56,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          FAILED_RUN_ID: ${{ inputs.failed_run_id }}
         run: python3 scripts/fullsend_upgrade_discovery.py
 
   upgrade:
@@ -73,4 +80,5 @@ jobs:
       job_id: ${{ matrix.job_id }}
       from_branch: ${{ matrix.from_branch }}
       to_branch: ${{ matrix.to_branch }}
+      suite: ${{ matrix.suite }}
     secrets: inherit

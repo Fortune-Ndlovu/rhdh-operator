@@ -8,6 +8,7 @@ on:
       job_id: { required: true, type: number }
       from_branch: { required: true, type: string }
       to_branch: { required: true, type: string }
+      suite: { required: true, type: string }
 
 permissions: {}
 
@@ -17,6 +18,7 @@ env:
   UPGRADE_JOB_ID: ${{ inputs.job_id }}
   UPGRADE_FROM_BRANCH: ${{ inputs.from_branch }}
   UPGRADE_TO_BRANCH: ${{ inputs.to_branch }}
+  FAILURE_SUITE: ${{ inputs.suite }}
 
 jobs:
   diagnose:
@@ -178,6 +180,7 @@ jobs:
           ORIGINAL_LOG: ${{ runner.temp }}/original-upgrade.log
           VALIDATED_DIR: ${{ runner.temp }}/validated
           SOURCE_SHA: ${{ needs.diagnose.outputs.source_sha }}
+          NIGHTLY_REACHABILITY_TIMEOUT: ${{ vars.BACKSTAGE_OPERATOR_TESTS_APP_REACHABILITY_TIMEOUT }}
           EXPECTED_PATCH_SHA: ${{ needs.diagnose.outputs.patch_sha }}
           EXPECTED_RESULT_SHA: ${{ needs.diagnose.outputs.result_sha }}
         run: |

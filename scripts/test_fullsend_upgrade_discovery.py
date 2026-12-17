@@ -1,7 +1,10 @@
 import copy
+import json
+import re
 import unittest
+from pathlib import Path
 
-from fullsend_upgrade_discovery import select_jobs
+from fullsend_upgrade_discovery import resolve_event, select_jobs
 
 
 def event():
@@ -26,8 +29,61 @@ class DiscoveryTest(unittest.TestCase):
     def test_failed_test_only(self):
         matrix, handoff = self.select([job()])
         self.assertEqual(matrix, [{"run_id": 42, "attempt": 1, "job_id": 7,
-                                  "from_branch": "release-2.1", "to_branch": "main"}])
+                                  "from_branch": "release-2.1", "to_branch": "main", "suite": "upgrade"}])
         self.assertEqual(handoff, [])
+
+    def test_failed_main_to_main_test_is_selectable(self):
+        matrix, handoff = self.select([job(source="main", target="main")])
+        self.assertEqual(matrix, [{"run_id": 42, "attempt": 1, "job_id": 7,
+                                  "from_branch": "main", "to_branch": "main", "suite": "upgrade"}])
+        self.assertEqual(handoff, [])
+
+    def test_nightly_e2e_only(self):
+        run = event()
+        run["workflow_run"]["path"] = ".github/workflows/nightly.yaml"
+        nightly = {"id": 9, "name": "Nightly Tests on main", "conclusion": "failure",
+                   "steps": [{"name": "Run E2E tests", "conclusion": "failure"}]}
+        selected, handoff = self.select([nightly], run)
+        self.assertEqual(selected, [{"run_id": 42, "attempt": 1, "job_id": 9,
+                                     "from_branch": "main", "to_branch": "main", "suite": "nightly_e2e"}])
+        self.assertEqual(handoff, [])
+        nightly["steps"][0]["name"] = "Test"
+        selected, handoff = self.select([nightly], run)
+        self.assertEqual(selected, [])
+        self.assertIn("needs human", handoff[0])
+
+    def test_manual_replay_fetches_and_verifies_the_run(self):
+        run = event()["workflow_run"]
+        paths = []
+        def fetch(path):
+            paths.append(path)
+            return run
+        replay = resolve_event({}, "workflow_dispatch", "org/repo", "42", fetch)
+        self.assertEqual(paths, ["repos/org/repo/actions/runs/42"])
+        self.assertEqual(self.select([job()], replay)[0][0]["run_id"], 42)
+        for run_id in ("0", "42/attempts/1", "-1"):
+            with self.subTest(run_id=run_id), self.assertRaises(ValueError):
+                resolve_event({}, "workflow_dispatch", "org/repo", run_id, fetch)
+        with self.assertRaises(ValueError):
+            resolve_event({}, "workflow_dispatch", "org/repo", "43", fetch)
+        run["head_repository"]["full_name"] = "other/repo"
+        with self.assertRaises(ValueError):
+            self.select([job()], replay)
+
+    def test_nightly_main_only_input_preserves_release_matrix(self):
+        workflow = (Path(__file__).resolve().parent.parent /
+                    ".github/workflows/nightly-upgrade-test.yaml").read_text(encoding="utf-8")
+        match = re.search(r"fromJSON\(inputs\.main_only\s*&&\s*'([^']+)'\s*\|\|\s*'([^']+)'\)",
+                          workflow, re.DOTALL)
+        self.assertIsNotNone(match)
+        smoke, release = (json.loads(value) for value in match.groups())
+        self.assertEqual(smoke, [{"from_branch": "main", "to_branch": "main"}])
+        self.assertEqual(release, [
+            {"from_branch": "release-1.8", "to_branch": "release-1.9"},
+            {"from_branch": "release-1.9", "to_branch": "release-1.10"},
+            {"from_branch": "release-1.10", "to_branch": "release-2.1"},
+            {"from_branch": "release-2.1", "to_branch": "main"},
+        ])
 
     def test_setup_failure_is_handoff(self):
         selected, handoff = self.select([job(step="Create Kind cluster")])

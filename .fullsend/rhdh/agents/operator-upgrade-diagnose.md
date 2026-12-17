@@ -6,10 +6,12 @@ model: opus
 
 # Diagnose and propose an upgrade fix
 
-The trusted workflow selected one failed E2E upgrade job. Read the run and job
+The trusted workflow selected one failed operator E2E job. Read the run and job
 IDs, attempt, repository, and branches from `UPGRADE_RUN_ID`,
 `UPGRADE_JOB_ID`, `UPGRADE_RUN_ATTEMPT`, `REPO_FULL_NAME`,
-`UPGRADE_FROM_BRANCH`, and `UPGRADE_TO_BRANCH`. The checked-out repository is
+`UPGRADE_FROM_BRANCH`, `UPGRADE_TO_BRANCH`, and `FAILURE_SUITE`. The suite is
+`upgrade` for the upgrade test or `nightly_e2e` for the regular nightly E2E test.
+The checked-out repository is
 the selected target branch, not necessarily the revision or image used in the
 original run. Do not assume mutable image tags or branch heads are unchanged.
 
@@ -40,7 +42,7 @@ add skips, change test selection, edit workflows, change
 permissions, or modify dependencies. Add no files and do not change file modes.
 Save `git diff --no-ext-diff --binary` as `$FULLSEND_OUTPUT_DIR/candidate.patch`.
 The patch is only a proposal: a separate runner must reproduce the failure and
-pass the upgrade test with the candidate before any draft PR is created. If you
+pass the same E2E suite with the candidate before any draft PR is created. If you
 cannot produce a focused patch, do not write `candidate.patch`.
 
 Write `$FULLSEND_OUTPUT_DIR/agent-result.json` as a JSON object with exactly
