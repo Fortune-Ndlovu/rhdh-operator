@@ -1,0 +1,36 @@
+agent: rhdh/agents/operator-upgrade-diagnose.md
+model: opus
+image: ghcr.io/redhat-developer/rhdh-fullsend-code:0.57.1
+policy: rhdh/policies/operator-upgrade-diagnose.yaml
+role: triage
+slug: fullsend-ai-triage
+timeout_minutes: 60
+input_source: external
+
+host_files:
+  - src: ${GOOGLE_APPLICATION_CREDENTIALS}
+    dest: /tmp/.gcp-credentials.json
+  - src: ${GCP_OIDC_TOKEN_FILE}
+    dest: /sandbox/workspace/.gcp-oidc-token
+    optional: true
+  - src: ${JIRA_EVIDENCE_PATH}
+    dest: /sandbox/workspace/upgrade-jira-evidence.json
+
+validation_loop:
+  script: rhdh/scripts/validate-operator-upgrade.py
+  max_iterations: 2
+
+env:
+  sandbox:
+    GH_TOKEN: "${GH_TOKEN}"
+    REPO_FULL_NAME: "${REPO_FULL_NAME}"
+    UPGRADE_RUN_ID: "${UPGRADE_RUN_ID}"
+    UPGRADE_RUN_ATTEMPT: "${UPGRADE_RUN_ATTEMPT}"
+    UPGRADE_JOB_ID: "${UPGRADE_JOB_ID}"
+    UPGRADE_FROM_BRANCH: "${UPGRADE_FROM_BRANCH}"
+    UPGRADE_TO_BRANCH: "${UPGRADE_TO_BRANCH}"
+    CLAUDE_CODE_USE_VERTEX: "1"
+    ANTHROPIC_VERTEX_PROJECT_ID: "${ANTHROPIC_VERTEX_PROJECT_ID}"
+    CLOUD_ML_REGION: "${CLOUD_ML_REGION}"
+    GOOGLE_APPLICATION_CREDENTIALS: /tmp/.gcp-credentials.json
+    GOOGLE_CLOUD_PROJECT: "${GOOGLE_CLOUD_PROJECT}"
