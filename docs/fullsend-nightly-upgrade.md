@@ -1,62 +1,88 @@
-# Fullsend nightly upgrade diagnosis pilot
+# Fullsend nightly upgrade fix pilot
 
-This is the **read-only first stage** of RHIDP-18838, not a complete automatic
-fix pilot. It discovers failed nightly upgrade test jobs and runs a Fullsend
-diagnosis. It does not reproduce the failure, modify code, create a fix branch,
-or open a PR. Do not enable it as a replacement for human triage.
+This pilot is intended to turn an operator regression in a failed nightly upgrade
+into a **draft** PR, after reproducing the failure and testing the proposed fix.
+The new fix path has not yet been exercised end to end. Do not enable automatic
+fixes until a maintainer has reviewed the runner isolation and tested the full
+flow in a disposable repository.
 
-## How it runs
+## How it works
 
-`.github/workflows/fullsend-nightly-upgrade.yaml` listens for completion of
-`Nightly checks (Upgrade)` and, when the repository variable
-`FULLSEND_OPERATOR_UPGRADE_ENABLED` is `true`, inspects failed runs from this
-repository's default branch. It reads all job pages for the actual run attempt.
-It dispatches one diagnostic agent per failed upgrade-test step, retaining the
-run ID, attempt, job ID, and exact branch pair. Failed setup steps are reported
-in the discovery job summary instead. Successful jobs, including green jobs
-that skipped because images were unavailable, do not start an agent.
+`.github/workflows/fullsend-nightly-upgrade.yaml` inspects failed `Nightly checks
+(Upgrade)` runs when `FULLSEND_OPERATOR_UPGRADE_ENABLED=true`. It selects only
+jobs whose upgrade-test step failed and keeps the run, attempt, job, and branch
+pair. Failed setup steps and missing evidence go to human triage. Each selected
+job gets a separate worker in `.github/workflows/fullsend-upgrade-worker.yaml`.
 
-The Fullsend composite action is invoked directly, rather than through a
-GitHub issue: the pinned reusable dispatch workflow requires a work-item URL,
-and GitHub issues are disabled in the upstream operator repository. The
-diagnostic agent has read-only GitHub network access. The workflow needs the
-repository's Fullsend mint, Vertex WIF settings, and triage App access to work;
-their availability has not been verified by this change.
+Fullsend diagnoses the log and may propose a patch. The runner accepts only
+changes to existing non-test Go files in `internal/controller/` or `pkg/`.
+Image, infrastructure, test-only, ambiguous, and out-of-scope failures need a
+human. An agent classification alone is not evidence of a valid fix.
 
-The optional `FULLSEND_JIRA_TOKEN` and `FULLSEND_JIRA_EMAIL` credentials are used
-by a runner-side Jira search. To avoid leaking private Jira data into public
-Actions logs or artifacts, the sandbox receives only a coarse search status,
-not issue keys, titles, descriptions, or credentials. The query is deliberately
-broad: finding candidates does **not** prove a related issue exists, and a
-maintainer must review the matches in Jira. A failed or unavailable search is
-reported as unavailable, not as no matches. OAuth client credentials are not
-supported by this first stage.
+With the separate `FULLSEND_OPERATOR_UPGRADE_FIX_ENABLED=true` opt-in, and only
+for a target equal to the repository's default branch, a read-only validation
+job builds baseline and candidate images. It creates a fresh Kind cluster for
+each and runs the unchanged baseline upgrade tests against each image. The
+baseline must fail with a literal signature found in the original log; the
+candidate must pass with at least one test executed. The source manifest is
+resolved to a commit, and its operator image is pinned to a digest for both
+runs. Missing evidence, an unreproduced failure, or a failed test stops the
+path without a PR. The source and target commits are resolved after the original
+nightly, so neither those commits nor the source image digest prove what the
+original nightly used. Human review must check that limitation.
 
-## Stop and limitations
+The publisher runs in a separate job with write permissions. It checks the
+validated patch and diagnosis hashes against the diagnosis job; the diagnosis
+job also rejects output altered by Fullsend's secret scanner. Secret scanning is
+not a guarantee that a patch contains no sensitive information. The publisher refuses an
+advanced target branch or an existing candidate branch, and creates a draft PR.
+It never merges. If the target advances immediately after the push, the branch
+is left for a maintainer and no PR is opened. The repository must permit Actions
+to create pull requests. This path has not been tested with a real token.
 
-Set `FULLSEND_OPERATOR_UPGRADE_ENABLED` to `false` (or remove it) to stop new
-diagnoses. Cancel an active Actions run to stop an in-progress diagnosis.
-The existing `/fs-fix-stop` PR command is separate and does not cancel these
-diagnostic jobs. No release branch is modified by this stage. Missing target
-branches, credentials, retained logs, or Fullsend infrastructure can prevent
-diagnosis; inspect the workflow run in those cases.
+## Jira and privacy
 
-Before an automated fix is enabled, implement and verify an isolated,
-candidate-specific reproduction and `make test-e2e-upgrade` validation path,
-a trusted publisher that creates **draft** PRs only after validation, explicit
-release-branch approval, reliable Jira matching without exposing restricted
-issues, and duplicate/run-cost controls. The stock Fullsend code agent's
-post-script creates a regular PR, so it must not be enabled for this pilot
-unchanged. Running the existing nightly against its published target image does
-not validate an agent's candidate source change.
+The optional `FULLSEND_JIRA_TOKEN` and `FULLSEND_JIRA_EMAIL` are used only on the
+runner for a broad keyword search. The agent receives its coarse status, never
+authenticated issue details or credentials. A separate anonymous search gives
+the agent public candidate keys and titles. It can suggest up to three as
+possible matches; the runner verifies that every suggested key appeared in the
+anonymous result before a PR can list it. Relevance is not guaranteed and a
+maintainer must check it. If anonymous access is unavailable, no keys are
+exposed. The pilot never creates or edits Jira issues.
 
-`.fullsend/config.yaml` is managed by `fullsend repos`. The custom agent
-registration must also be added to the fleet manifest; otherwise a future
-regeneration may remove it.
+## Limits and stop controls
+
+- Release-branch fixes are handed off: no approval rule has been agreed for
+  them. The default-branch-only check is also enforced by the publisher.
+- The candidate is untrusted code. The validation job has only read access and
+  no Jira or publishing credentials, but it runs on a GitHub-hosted runner with
+  Kind and Docker. Runner and cluster isolation must be reviewed before the fix
+  opt-in is enabled; hash checks alone do not prove isolation.
+- The Fullsend agent, Jira credentials, Kind execution, and GitHub draft-PR
+  creation have not been tested live. The signature match is a conservative
+  heuristic, not proof that two failures have the same root cause.
+- The nightly and this worker both require the named branches in the repository
+  running the workflow. At the time of this change, `rhdh-parasol/rhdh-operator`
+  has no `release-*` branches, so its nightly matrix cannot exercise these paths
+  until those branches are supplied or the pilot design is changed.
+- Remove or set `FULLSEND_OPERATOR_UPGRADE_ENABLED=false` to stop new discovery;
+  cancel an active Actions run to stop work already started. The separate
+  `/fs-fix-stop` PR command does not cancel this workflow. Remove or set
+  `FULLSEND_OPERATOR_UPGRADE_FIX_ENABLED=false` to disable new fix validation.
+- The fixed branch name deduplicates retries of the same job attempt; it does
+  not deduplicate related failures across different nightly runs.
+- `.fullsend/config.yaml` is managed by `fullsend repos`. Add the custom agent
+  to the fleet manifest as well or regeneration may remove it.
 
 ## Local checks
 
 ```sh
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'test_fullsend_upgrade_*.py' -v
-actionlint .github/workflows/fullsend-nightly-upgrade.yaml
+actionlint .github/workflows/fullsend-nightly-upgrade.yaml .github/workflows/fullsend-upgrade-worker.yaml
+shellcheck scripts/fullsend_upgrade_validate.sh
+fullsend lint operator-upgrade-diagnose --strict --fullsend-dir .fullsend
 ```
+
+The validation flow unit tests use fake tools. They do not run Kind, build an
+image, contact Jira, or create a PR.

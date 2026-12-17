@@ -1,0 +1,228 @@
+name: Fullsend upgrade worker
+
+on:
+  workflow_call:
+    inputs:
+      run_id: { required: true, type: number }
+      attempt: { required: true, type: number }
+      job_id: { required: true, type: number }
+      from_branch: { required: true, type: string }
+      to_branch: { required: true, type: string }
+
+permissions: {}
+
+env:
+  UPGRADE_RUN_ID: ${{ inputs.run_id }}
+  UPGRADE_RUN_ATTEMPT: ${{ inputs.attempt }}
+  UPGRADE_JOB_ID: ${{ inputs.job_id }}
+  UPGRADE_FROM_BRANCH: ${{ inputs.from_branch }}
+  UPGRADE_TO_BRANCH: ${{ inputs.to_branch }}
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    outputs:
+      eligible: ${{ steps.extract.outputs.eligible }}
+      target_sha: ${{ steps.refs.outputs.target_sha }}
+      source_sha: ${{ steps.refs.outputs.source_sha }}
+      patch_sha: ${{ steps.extract.outputs.patch_sha }}
+      result_sha: ${{ steps.extract.outputs.result_sha }}
+    steps:
+      - name: Checkout trusted pilot configuration
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Checkout affected target branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.to_branch }}
+          path: target-repo
+          persist-credentials: false
+      - name: Record source and target revisions
+        id: refs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          target=$(git -C target-repo rev-parse HEAD)
+          source=$(gh api "repos/${GITHUB_REPOSITORY}/branches/${UPGRADE_FROM_BRANCH}" --jq .commit.sha)
+          [[ "$target" =~ ^[0-9a-f]{40}$ && "$source" =~ ^[0-9a-f]{40}$ ]]
+          printf 'target_sha=%s\nsource_sha=%s\n' "$target" "$source" >> "$GITHUB_OUTPUT"
+      - name: Search for potential Jira matches
+        env:
+          FULLSEND_JIRA_TOKEN: ${{ secrets.FULLSEND_JIRA_TOKEN }}
+          FULLSEND_JIRA_EMAIL: ${{ secrets.FULLSEND_JIRA_EMAIL }}
+        run: python3 scripts/fullsend_upgrade_jira.py "$RUNNER_TEMP/upgrade-jira-evidence.json"
+      - name: Diagnose and prepare candidate
+        uses: fullsend-ai/fullsend@d11de3ea0dde5aa652110b6716c19e000c426df7 # v0.57.1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO_FULL_NAME: ${{ github.repository }}
+          JIRA_EVIDENCE_PATH: ${{ runner.temp }}/upgrade-jira-evidence.json
+          ANTHROPIC_VERTEX_PROJECT_ID: ${{ secrets.FULLSEND_GCP_PROJECT_ID }}
+          GOOGLE_CLOUD_PROJECT: ${{ secrets.FULLSEND_GCP_PROJECT_ID }}
+          CLOUD_ML_REGION: ${{ vars.FULLSEND_GCP_REGION }}
+        with:
+          agent: operator-upgrade-diagnose
+          role: triage
+          version: d11de3ea0dde5aa652110b6716c19e000c426df7
+          artifact-name: fullsend-upgrade-diagnosis-${{ inputs.job_id }}
+          fullsend-dir: .fullsend
+          target-repo: target-repo
+          github_token: ${{ github.token }}
+          mint-url: ${{ vars.FULLSEND_MINT_URL }}
+          gcp_wif_provider: ${{ secrets.FULLSEND_GCP_WIF_PROVIDER }}
+          gcp_project_id: ${{ secrets.FULLSEND_GCP_PROJECT_ID }}
+      - name: Extract eligible candidate
+        id: extract
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/candidate"
+          set +e
+          python3 scripts/fullsend_upgrade_candidate.py extract --repo target-repo --artifact output \
+            --patch "$RUNNER_TEMP/candidate/candidate.patch" --result "$RUNNER_TEMP/candidate/agent-result.json" \
+            --jira "$RUNNER_TEMP/upgrade-jira-evidence.json"
+          status=$?
+          set -e
+          if [[ "$status" -eq 2 ]]; then
+            echo 'eligible=false' >> "$GITHUB_OUTPUT"
+            echo 'No eligible fix; human triage required.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          [[ "$status" -eq 0 ]]
+          # Never publish a patch or result altered by the output secret scanner.
+          for file in "$RUNNER_TEMP/candidate/candidate.patch" "$RUNNER_TEMP/candidate/agent-result.json"; do
+            fullsend scan output < "$file" > "$RUNNER_TEMP/scanned-output"
+            cmp -s "$file" "$RUNNER_TEMP/scanned-output" || { echo 'Candidate output failed secret scanning'; exit 1; }
+          done
+          {
+            echo 'eligible=true'
+            echo "patch_sha=$(sha256sum "$RUNNER_TEMP/candidate/candidate.patch" | cut -d' ' -f1)"
+            echo "result_sha=$(sha256sum "$RUNNER_TEMP/candidate/agent-result.json" | cut -d' ' -f1)"
+          } >> "$GITHUB_OUTPUT"
+      - name: Stage candidate for validation
+        if: steps.extract.outputs.eligible == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: upgrade-candidate-${{ inputs.job_id }}
+          path: ${{ runner.temp }}/candidate/
+          if-no-files-found: error
+          retention-days: 2
+      - name: Explain handoff
+        if: >-
+          steps.extract.outputs.eligible == 'true' &&
+          (inputs.to_branch != github.event.repository.default_branch ||
+           vars.FULLSEND_OPERATOR_UPGRADE_FIX_ENABLED != 'true')
+        run: |
+          echo 'Candidate not validated or published: fix pilot is disabled or the target is a release branch.' >> "$GITHUB_STEP_SUMMARY"
+
+  validate:
+    needs: diagnose
+    if: >-
+      needs.diagnose.outputs.eligible == 'true' &&
+      inputs.to_branch == github.event.repository.default_branch &&
+      vars.FULLSEND_OPERATOR_UPGRADE_FIX_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Checkout trusted pilot configuration
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Checkout unmodified baseline
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.diagnose.outputs.target_sha }}
+          path: baseline
+          persist-credentials: false
+      - name: Checkout candidate source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.diagnose.outputs.target_sha }}
+          path: candidate
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: upgrade-candidate-${{ inputs.job_id }}
+          path: ${{ runner.temp }}/candidate-input
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: baseline/go.mod
+          cache: false
+      - name: Install validation tools
+        run: |
+          set -euo pipefail
+          go install sigs.k8s.io/kind@v0.26.0
+          sudo apt-get update
+          sudo apt-get install -y skopeo
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Retrieve original failed job log
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api "repos/${GITHUB_REPOSITORY}/actions/jobs/${UPGRADE_JOB_ID}/logs" > "$RUNNER_TEMP/original-upgrade.log"
+      - name: Reproduce baseline and validate candidate
+        env:
+          CONTROL_DIR: ${{ github.workspace }}
+          BASELINE_DIR: ${{ github.workspace }}/baseline
+          CANDIDATE_DIR: ${{ github.workspace }}/candidate
+          CANDIDATE_PATCH: ${{ runner.temp }}/candidate-input/candidate.patch
+          RESULT_FILE: ${{ runner.temp }}/candidate-input/agent-result.json
+          ORIGINAL_LOG: ${{ runner.temp }}/original-upgrade.log
+          VALIDATED_DIR: ${{ runner.temp }}/validated
+          SOURCE_SHA: ${{ needs.diagnose.outputs.source_sha }}
+          EXPECTED_PATCH_SHA: ${{ needs.diagnose.outputs.patch_sha }}
+          EXPECTED_RESULT_SHA: ${{ needs.diagnose.outputs.result_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$(sha256sum "$CANDIDATE_PATCH" | cut -d' ' -f1)" == "$EXPECTED_PATCH_SHA" ]]
+          [[ "$(sha256sum "$RESULT_FILE" | cut -d' ' -f1)" == "$EXPECTED_RESULT_SHA" ]]
+          bash scripts/fullsend_upgrade_validate.sh
+      - name: Stage validated candidate
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: validated-upgrade-${{ inputs.job_id }}
+          path: ${{ runner.temp }}/validated/
+          if-no-files-found: error
+          retention-days: 2
+
+  publish:
+    needs: [diagnose, validate]
+    if: needs.validate.result == 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout trusted pilot configuration
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Checkout validated target
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.diagnose.outputs.target_sha }}
+          path: target-repo
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: validated-upgrade-${{ inputs.job_id }}
+          path: ${{ runner.temp }}/validated
+      - name: Publish draft PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_REPO_DIR: ${{ github.workspace }}/target-repo
+          VERIFIED_ARTIFACT_DIR: ${{ runner.temp }}/validated
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          EXPECTED_TARGET_SHA: ${{ needs.diagnose.outputs.target_sha }}
+          EXPECTED_SOURCE_SHA: ${{ needs.diagnose.outputs.source_sha }}
+          EXPECTED_PATCH_SHA: ${{ needs.diagnose.outputs.patch_sha }}
+          EXPECTED_RESULT_SHA: ${{ needs.diagnose.outputs.result_sha }}
+        run: python3 scripts/fullsend_upgrade_publish.py

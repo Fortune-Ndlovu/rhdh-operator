@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""Publish only a candidate bound to a successful, isolated upgrade validation."""
+
+import hashlib
+import html
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+from fullsend_upgrade_candidate import check_git_paths, check_patch
+
+
+SHA = re.compile(r"^[0-9a-f]{40}$")
+REPOSITORY = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+
+
+def validate_metadata(data, env, patch_bytes, result_bytes):
+    required = {"repository", "run_id", "attempt", "job_id", "from_branch", "to_branch",
+                "target_sha", "source_sha", "patch_sha256", "result_sha256", "classification"}
+    if not isinstance(data, dict) or set(data) != required:
+        raise ValueError("invalid validation metadata")
+    expected = {"repository": env["GITHUB_REPOSITORY"], "run_id": int(env["UPGRADE_RUN_ID"]),
+                "attempt": int(env["UPGRADE_RUN_ATTEMPT"]), "job_id": int(env["UPGRADE_JOB_ID"]),
+                "from_branch": env["UPGRADE_FROM_BRANCH"], "to_branch": env["UPGRADE_TO_BRANCH"]}
+    if any(data[key] != value for key, value in expected.items()):
+        raise ValueError("validation belongs to a different run or branch pair")
+    if (not REPOSITORY.fullmatch(data["repository"]) or data["to_branch"] != env["DEFAULT_BRANCH"]
+            or not SHA.fullmatch(data["target_sha"]) or not SHA.fullmatch(data["source_sha"])):
+        raise ValueError("invalid repository, commit or unapproved release target")
+    if (data["target_sha"] != env["EXPECTED_TARGET_SHA"] or data["source_sha"] != env["EXPECTED_SOURCE_SHA"]
+            or data["patch_sha256"] != env["EXPECTED_PATCH_SHA"]
+            or data["result_sha256"] != env["EXPECTED_RESULT_SHA"]):
+        raise ValueError("validation does not match the diagnosis job")
+    if data["classification"] != "operator_regression":
+        raise ValueError("diagnosis is not eligible for a fix")
+    if hashlib.sha256(patch_bytes).hexdigest() != data["patch_sha256"]:
+        raise ValueError("candidate differs from validated patch")
+    if hashlib.sha256(result_bytes).hexdigest() != data["result_sha256"]:
+        raise ValueError("diagnosis differs from validated result")
+
+
+def run(*args, cwd=None):
+    return subprocess.check_output(args, cwd=cwd, text=True).strip()
+
+
+def main():
+    repo_dir = Path(os.environ["TARGET_REPO_DIR"]).resolve()
+    artifact = Path(os.environ["VERIFIED_ARTIFACT_DIR"]).resolve()
+    patch = artifact / "candidate.patch"
+    metadata = json.loads((artifact / "validation.json").read_text(encoding="utf-8"))
+    result_bytes = (artifact / "agent-result.json").read_bytes()
+    result = json.loads(result_bytes)
+    patch_bytes = patch.read_bytes()
+    validate_metadata(metadata, os.environ, patch_bytes, result_bytes)
+    if result.get("classification") != metadata["classification"]:
+        raise ValueError("diagnosis and validation classifications differ")
+    summary = result.get("summary")
+    if not isinstance(summary, str) or not summary.strip() or len(summary) > 4096:
+        raise ValueError("missing diagnosis summary")
+    server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
+    if server != "https://github.com":
+        raise ValueError("unsupported GitHub server")
+    paths = check_patch(patch_bytes.decode("utf-8"), repo_dir)
+    check_git_paths(str(repo_dir), str(patch), paths)
+    run("git", "apply", "--check", "--", str(patch), cwd=repo_dir)
+    local_sha = run("git", "rev-parse", "HEAD", cwd=repo_dir)
+    remote_sha = run("gh", "api", f"repos/{metadata['repository']}/branches/{metadata['to_branch']}",
+                     "--jq", ".commit.sha")
+    if local_sha != metadata["target_sha"] or remote_sha != local_sha:
+        raise ValueError("target branch moved since candidate validation")
+    branch = f"fullsend/upgrade-{metadata['run_id']}-{metadata['attempt']}-{metadata['job_id']}"
+    if run("git", "ls-remote", "--heads", "origin", f"refs/heads/{branch}", cwd=repo_dir):
+        raise ValueError("candidate branch already exists; do not push or retry automatically")
+    existing = run("gh", "pr", "list", "--repo", metadata["repository"], "--state", "open",
+                   "--head", branch, "--base", metadata["to_branch"], "--json", "number", "--jq", ". | length")
+    if existing != "0":
+        raise ValueError("candidate PR already exists")
+
+    run("git", "checkout", "-b", branch, cwd=repo_dir)
+    run("git", "apply", "--", str(patch), cwd=repo_dir)
+    run("git", "add", "--", *paths, cwd=repo_dir)
+    run("git", "-c", "user.name=github-actions[bot]", "-c",
+        "user.email=41898282+github-actions[bot]@users.noreply.github.com",
+        "commit", "-m", "fix: address nightly operator upgrade failure", cwd=repo_dir)
+    run("gh", "auth", "setup-git")
+    run("git", "push", "origin", f"HEAD:refs/heads/{branch}", cwd=repo_dir)
+    # Refuse to open a PR if the base changed during the push. The new branch is
+    # left in place for a maintainer; never force-push or delete it.
+    remote_sha = run("gh", "api", f"repos/{metadata['repository']}/branches/{metadata['to_branch']}",
+                     "--jq", ".commit.sha")
+    if remote_sha != local_sha:
+        raise ValueError("target branch moved after push; branch retained without a PR")
+    run_url = f"{server}/{metadata['repository']}/actions/runs/{metadata['run_id']}"
+    validation_url = f"{server}/{metadata['repository']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+    quoted_summary = "\n".join("> " + html.escape(line).replace("@", "@\u200b")
+                               for line in summary.strip().splitlines())
+    body = ("## Nightly upgrade failure\n\n"
+            f"Agent diagnosis (verify during review):\n\n{quoted_summary}\n\n"
+            f"- Failed run: {run_url} (attempt {metadata['attempt']}, job {metadata['job_id']})\n"
+            f"- Upgrade: `{metadata['from_branch']}` → `{metadata['to_branch']}`\n"
+            f"- Classification: `{metadata['classification']}`\n"
+            f"- Source / target commits: `{metadata['source_sha']}` / `{metadata['target_sha']}`\n"
+            f"- Validation: {validation_url} — baseline failed and candidate passed `make test-e2e-upgrade`.\n\n"
+            "Source and target revisions were resolved after the failed run; image tags may have moved.\n\n"
+            "This draft requires human review.\n")
+    if result.get("related_jira"):
+        body += "\nPossible related public Jira issues (verify relevance):\n"
+        body += "".join(f"- https://redhat.atlassian.net/browse/{key}\n" for key in result["related_jira"])
+    body_file = artifact / "pr-body.md"
+    body_file.write_text(body, encoding="utf-8")
+    url = run("gh", "pr", "create", "--repo", metadata["repository"], "--head", branch,
+              "--base", metadata["to_branch"], "--draft", "--title",
+              "fix: address nightly operator upgrade failure", "--body-file", str(body_file))
+    print(f"Opened draft PR: {url}")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (KeyError, OSError, ValueError, TypeError, subprocess.CalledProcessError) as exc:
+        print(f"Draft PR not published: {exc}", file=sys.stderr)
+        sys.exit(1)

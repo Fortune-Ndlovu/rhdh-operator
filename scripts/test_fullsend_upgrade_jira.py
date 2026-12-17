@@ -3,7 +3,7 @@ import json
 import unittest
 import urllib.error
 
-from fullsend_upgrade_jira import search
+from fullsend_upgrade_jira import public_candidates, search
 
 
 class Response(io.BytesIO):
@@ -36,6 +36,15 @@ class JiraSearchTest(unittest.TestCase):
             raise urllib.error.URLError("failure")
 
         self.assertEqual(search("token", "", failing)["status"], "unavailable")
+
+    def test_public_search_never_sends_credentials(self):
+        def opener(request, timeout):
+            self.assertIsNone(request.get_header("Authorization"))
+            return Response(json.dumps({"issues": [
+                {"key": "RHDHBUGS-123", "fields": {"summary": "Upgrade fails"}},
+                {"key": "SECRET-123", "fields": {"summary": "not allowed"}},
+            ]}).encode())
+        self.assertEqual(public_candidates(opener), [{"key": "RHDHBUGS-123", "summary": "Upgrade fails"}])
 
 
 if __name__ == "__main__":

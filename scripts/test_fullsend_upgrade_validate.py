@@ -1,0 +1,107 @@
+"""Exercise validation control flow with fake tools; this is not a Kind test."""
+
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parent.parent
+FAKE_TOOL = r'''#!/usr/bin/env python3
+import os, sys
+name = os.path.basename(sys.argv[0])
+args = sys.argv[1:]
+if name == "git":
+    if "rev-parse" in args:
+        print("a" * 40)
+    elif "--numstat" in args:
+        sys.stdout.buffer.write(b"1\t1\tpkg/example.go\0")
+elif name == "kubectl" and args[:2] == ["config", "current-context"]:
+    print("kind-fullsend-upgrade-101-7")
+elif name == "curl":
+    print("kind: Deployment")
+elif name == "yq" and "-i" not in args:
+    print("registry.example.test/operator:old")
+elif name == "skopeo":
+    print("sha256:" + "c" * 64)
+elif name == "make" and "test-e2e-upgrade" in args:
+    candidate = "candidate" in os.environ["IMG"]
+    with open(os.environ["TRACE_FILE"], "a", encoding="utf-8") as stream:
+        stream.write(os.getcwd() + "\n" + os.environ["TO_OPERATOR_MANIFEST"] + "\n")
+    if not candidate and os.environ.get("BASELINE_PASSES") != "1":
+        print("[FAIL] Operator upgrade with existing instances")
+        print("distinctive failure message")
+        sys.exit(1)
+    if candidate and os.environ.get("CANDIDATE_FAILS") == "1":
+        sys.exit(1)
+    print("SUCCESS! -- 1 Passed | 0 Failed | 0 Pending | 0 Skipped")
+'''
+
+
+class ValidationFlowTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        bindir = self.root / "bin"
+        bindir.mkdir()
+        tool = bindir / "fake-tool"
+        tool.write_text(FAKE_TOOL, encoding="utf-8")
+        tool.chmod(0o755)
+        for name in ("git", "kubectl", "kind", "curl", "yq", "skopeo", "make"):
+            (bindir / name).symlink_to(tool)
+        control = self.root / "control"
+        (control / "scripts").mkdir(parents=True)
+        shutil.copyfile(ROOT / "scripts/fullsend_upgrade_candidate.py", control / "scripts/fullsend_upgrade_candidate.py")
+        (control / "hack").mkdir()
+        calico = control / "hack/install-calico.sh"
+        calico.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        calico.chmod(0o755)
+        for name in ("baseline", "candidate"):
+            (self.root / name / "pkg").mkdir(parents=True)
+            (self.root / name / "pkg/example.go").write_text("old\n", encoding="utf-8")
+        self.patch = self.root / "candidate.patch"
+        self.patch.write_text("diff --git a/pkg/example.go b/pkg/example.go\n--- a/pkg/example.go\n"
+                              "+++ b/pkg/example.go\n@@ -1 +1 @@\n-old\n+new\n", encoding="utf-8")
+        result = self.root / "result.json"
+        result.write_text(json.dumps({"classification": "operator_regression",
+                                      "failure_signature": "distinctive failure message"}), encoding="utf-8")
+        original = self.root / "original.log"
+        original.write_text("distinctive failure message\n", encoding="utf-8")
+        self.env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", GITHUB_ACTIONS="true",
+                        GITHUB_RUN_ID="101", GITHUB_REPOSITORY="org/repo", RUNNER_TEMP=str(self.root),
+                        CONTROL_DIR=str(control), BASELINE_DIR=str(self.root / "baseline"),
+                        CANDIDATE_DIR=str(self.root / "candidate"), CANDIDATE_PATCH=str(self.patch),
+                        RESULT_FILE=str(result), ORIGINAL_LOG=str(original), VALIDATED_DIR=str(self.root / "validated"),
+                        UPGRADE_RUN_ID="42", UPGRADE_RUN_ATTEMPT="1", UPGRADE_JOB_ID="7",
+                        UPGRADE_FROM_BRANCH="release-2.1", UPGRADE_TO_BRANCH="main", SOURCE_SHA="b" * 40,
+                        TRACE_FILE=str(self.root / "tests-run.txt"))
+
+    def run_validation(self, **env):
+        return subprocess.run(["bash", str(ROOT / "scripts/fullsend_upgrade_validate.sh")],
+                              env=dict(self.env, **env), capture_output=True, text=True, timeout=30)
+
+    def test_reproduced_then_passed_writes_validation(self):
+        result = self.run_validation()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        data = json.loads((self.root / "validated/validation.json").read_text(encoding="utf-8"))
+        self.assertEqual(data["target_sha"], "a" * 40)
+        self.assertEqual(data["source_sha"], "b" * 40)
+        runs = (self.root / "tests-run.txt").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(runs[0], runs[2])  # Both runs use the unchanged test checkout.
+        self.assertIn("baseline/dist/", runs[1])
+        self.assertIn("candidate/dist/", runs[3])
+
+    def test_baseline_must_fail_and_candidate_must_pass(self):
+        for options in ({"BASELINE_PASSES": "1"}, {"CANDIDATE_FAILS": "1"}):
+            with self.subTest(options=options):
+                result = self.run_validation(**options)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertFalse((self.root / "validated/validation.json").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
