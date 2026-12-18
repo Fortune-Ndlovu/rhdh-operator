@@ -4,7 +4,7 @@ tracker:
     github:
         allowed_targets:
             repos:
-                - rhdh-parasol/rhdh-operator
+                - Fortune-Ndlovu/rhdh-operator
                 - fullsend-ai/fullsend
 roles:
     - triage
@@ -21,4 +21,4 @@ allowed_remote_resources:
     - https://raw.githubusercontent.com/fullsend-ai/agents/
 inference:
     project: rhdh-sidekick-167988
-    wif_provider: projects/189673402608/locations/global/workloadIdentityPools/fullsend-inference/providers/gh-rhdh-parasol-rhdh-operator
+    wif_provider: projects/189673402608/locations/global/workloadIdentityPools/fullsend-inference/providers/gh-fortune-ndlovu-rhdh-operator
