@@ -66,6 +66,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO_FULL_NAME: ${{ github.repository }}
           JIRA_EVIDENCE_PATH: ${{ runner.temp }}/upgrade-jira-evidence.json
+          FULLSEND_INFERENCE_GATEWAY_API_KEY: ${{ secrets.FULLSEND_INFERENCE_GATEWAY_API_KEY }}
           ANTHROPIC_VERTEX_PROJECT_ID: ${{ secrets.FULLSEND_GCP_PROJECT_ID }}
           GOOGLE_CLOUD_PROJECT: ${{ secrets.FULLSEND_GCP_PROJECT_ID }}
           CLOUD_ML_REGION: ${{ vars.FULLSEND_GCP_REGION }}

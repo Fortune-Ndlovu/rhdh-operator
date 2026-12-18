@@ -1,7 +1,7 @@
 ---
 name: operator-upgrade-diagnose
 description: Diagnose an operator upgrade failure and prepare a candidate patch for independent validation.
-model: opus
+model: gateway/rits/zai-org/glm-5-3
 ---
 
 # Diagnose and propose an upgrade fix

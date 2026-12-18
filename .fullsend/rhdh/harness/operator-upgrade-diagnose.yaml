@@ -1,5 +1,5 @@
 agent: rhdh/agents/operator-upgrade-diagnose.md
-model: opus
+model: gateway/rits/zai-org/glm-5-3
 image: ghcr.io/redhat-developer/rhdh-fullsend-code:0.57.1
 policy: rhdh/policies/operator-upgrade-diagnose.yaml
 role: triage
@@ -8,11 +8,6 @@ timeout_minutes: 60
 input_source: external
 
 host_files:
-  - src: ${GOOGLE_APPLICATION_CREDENTIALS}
-    dest: /tmp/.gcp-credentials.json
-  - src: ${GCP_OIDC_TOKEN_FILE}
-    dest: /sandbox/workspace/.gcp-oidc-token
-    optional: true
   - src: ${JIRA_EVIDENCE_PATH}
     dest: /sandbox/workspace/upgrade-jira-evidence.json
 
@@ -30,8 +25,3 @@ env:
     UPGRADE_FROM_BRANCH: "${UPGRADE_FROM_BRANCH}"
     UPGRADE_TO_BRANCH: "${UPGRADE_TO_BRANCH}"
     FAILURE_SUITE: "${FAILURE_SUITE}"
-    CLAUDE_CODE_USE_VERTEX: "1"
-    ANTHROPIC_VERTEX_PROJECT_ID: "${ANTHROPIC_VERTEX_PROJECT_ID}"
-    CLOUD_ML_REGION: "${CLOUD_ML_REGION}"
-    GOOGLE_APPLICATION_CREDENTIALS: /tmp/.gcp-credentials.json
-    GOOGLE_CLOUD_PROJECT: "${GOOGLE_CLOUD_PROJECT}"

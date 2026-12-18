@@ -18,6 +18,14 @@ network_policies:
       - {path: "**/claude"}
       - {path: "**/claude.exe"}
       - {path: "**/node"}
+  enmaas_gateway:
+    name: enmaas-gateway
+    endpoints:
+      - {host: "api.enmaas.devshift.net", port: 443, protocol: rest, enforcement: enforce, access: read-write}
+    binaries:
+      - {path: "**/claude"}
+      - {path: "**/claude.exe"}
+      - {path: "**/node"}
   github_api:
     name: github-api
     endpoints:

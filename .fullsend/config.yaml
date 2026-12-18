@@ -20,5 +20,7 @@ allowed_remote_resources:
     - https://raw.githubusercontent.com/fullsend-ai/fullsend/
     - https://raw.githubusercontent.com/fullsend-ai/agents/
 inference:
-    project: rhdh-sidekick-167988
-    wif_provider: projects/189673402608/locations/global/workloadIdentityPools/fullsend-inference/providers/gh-fortune-ndlovu-rhdh-operator
+    gateway:
+        url: https://api.enmaas.devshift.net
+        auth: api-key
+        messages_auth_header: x-api-key
