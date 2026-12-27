@@ -10,16 +10,17 @@ Usage:
 
 Defaults:
   --repo            rhdh-parasol/rhdh-operator
-  --run-id          37719916746
-  --workspace       /tmp/opencode/rhdh-operator-byo-nightly-<run-id>
+  --run-id          (auto-picks latest failed nightly with eligible E2E candidate)
+  --workspace       /tmp/opencode/rhdh-operator-byo-nightly-<resolved-run-id>
   --default-branch  main
 EOF
 }
 
 REPO="rhdh-parasol/rhdh-operator"
-RUN_ID="37719916746"
+RUN_ID=""
 DEFAULT_BRANCH="main"
 WORKSPACE=""
+RUN_LIMIT="40"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -31,6 +32,8 @@ while [[ $# -gt 0 ]]; do
       WORKSPACE="$2"; shift 2 ;;
     --default-branch)
       DEFAULT_BRANCH="$2"; shift 2 ;;
+    --run-limit)
+      RUN_LIMIT="$2"; shift 2 ;;
     -h|--help)
       usage; exit 0 ;;
     *)
@@ -40,30 +43,84 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+latest_failed_runs() {
+  local nightly_json upgrade_json
+  nightly_json="$(gh run list --repo "$REPO" --workflow "Nightly checks" --limit "$RUN_LIMIT" --json databaseId,createdAt,conclusion,status,event,headBranch 2>/dev/null || echo '[]')"
+  upgrade_json="$(gh run list --repo "$REPO" --workflow "Nightly checks (Upgrade)" --limit "$RUN_LIMIT" --json databaseId,createdAt,conclusion,status,event,headBranch 2>/dev/null || echo '[]')"
+  python3 - "$nightly_json" "$upgrade_json" "$DEFAULT_BRANCH" <<'PY'
+import json
+import sys
+
+nightly = json.loads(sys.argv[1])
+upgrade = json.loads(sys.argv[2])
+branch = sys.argv[3]
+
+runs = []
+for entry in nightly + upgrade:
+    if (entry.get("conclusion") == "failure"
+        and entry.get("status") == "completed"
+        and entry.get("event") in {"schedule", "workflow_dispatch"}
+        and entry.get("headBranch") == branch
+        and isinstance(entry.get("databaseId"), int)):
+        runs.append(entry)
+
+runs.sort(key=lambda item: item.get("createdAt", ""), reverse=True)
+for item in runs:
+    print(item["databaseId"])
+PY
+}
+
+run_discovery() {
+  local run_id="$1" event_path="$2" output_path="$3" summary_path="$4"
+  printf '{}' > "$event_path"
+  : > "$output_path"
+  : > "$summary_path"
+  GITHUB_EVENT_PATH="$event_path" \
+  GITHUB_REPOSITORY="$REPO" \
+  GITHUB_EVENT_NAME="workflow_dispatch" \
+  DEFAULT_BRANCH="$DEFAULT_BRANCH" \
+  FAILED_RUN_ID="$run_id" \
+  GITHUB_OUTPUT="$output_path" \
+  GITHUB_STEP_SUMMARY="$summary_path" \
+  python3 "$REPO_ROOT/.fullsend/rhdh/scripts/fullsend_upgrade_discovery.py"
+}
+
+if [[ -z "$RUN_ID" ]]; then
+  echo "Resolving latest failed nightly run with an eligible E2E candidate"
+  PROBE_DIR="$(mktemp -d /tmp/opencode/rhdh-operator-byo-probe.XXXXXX)"
+  trap 'rm -rf "$PROBE_DIR"' EXIT
+  while IFS= read -r candidate_run; do
+    [[ -n "$candidate_run" ]] || continue
+    echo "- probing run $candidate_run"
+    run_discovery "$candidate_run" "$PROBE_DIR/event.json" "$PROBE_DIR/out" "$PROBE_DIR/summary" || continue
+    if grep -q '^has_candidates=true$' "$PROBE_DIR/out"; then
+      RUN_ID="$candidate_run"
+      break
+    fi
+  done < <(latest_failed_runs)
+  if [[ -z "$RUN_ID" ]]; then
+    echo "No recent failed nightly run had an eligible failed E2E candidate." >&2
+    echo "Use --run-id <ID> to force a specific run for investigation." >&2
+    exit 1
+  fi
+  rm -rf "$PROBE_DIR"
+  trap - EXIT
+fi
+
 if [[ -z "$WORKSPACE" ]]; then
   WORKSPACE="/tmp/opencode/rhdh-operator-byo-nightly-${RUN_ID}"
 fi
 
-REPO_ROOT="$(git rev-parse --show-toplevel)"
 mkdir -p "$WORKSPACE"/{input,logs,candidate-contexts,agent-output,tmp,validated}
 
 EVENT_PATH="$WORKSPACE/input/event.json"
 OUTPUT_PATH="$WORKSPACE/input/discovery.out"
 SUMMARY_PATH="$WORKSPACE/input/discovery-summary.md"
 MATRIX_PATH="$WORKSPACE/input/matrix.json"
-printf '{}' > "$EVENT_PATH"
-: > "$OUTPUT_PATH"
-: > "$SUMMARY_PATH"
 
 echo "Running discovery against run $RUN_ID in $REPO"
-GITHUB_EVENT_PATH="$EVENT_PATH" \
-GITHUB_REPOSITORY="$REPO" \
-GITHUB_EVENT_NAME="workflow_dispatch" \
-DEFAULT_BRANCH="$DEFAULT_BRANCH" \
-FAILED_RUN_ID="$RUN_ID" \
-GITHUB_OUTPUT="$OUTPUT_PATH" \
-GITHUB_STEP_SUMMARY="$SUMMARY_PATH" \
-python3 "$REPO_ROOT/.fullsend/rhdh/scripts/fullsend_upgrade_discovery.py"
+run_discovery "$RUN_ID" "$EVENT_PATH" "$OUTPUT_PATH" "$SUMMARY_PATH"
 
 MATRIX_LINE="$(grep '^matrix=' "$OUTPUT_PATH" || true)"
 if [[ -z "$MATRIX_LINE" ]]; then

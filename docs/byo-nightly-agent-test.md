@@ -17,7 +17,14 @@ They use the existing pilot scripts under `.fullsend/rhdh/scripts/`.
 
 ## How I created the environment
 
-From repository root:
+From repository root (auto-pick latest failed nightly with an eligible E2E
+candidate):
+
+```bash
+scripts/byo-nightly-setup.sh --repo rhdh-parasol/rhdh-operator --default-branch main
+```
+
+To force a specific run instead:
 
 ```bash
 scripts/byo-nightly-setup.sh \
