@@ -1,0 +1,184 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Prepare a real BYO-agent workspace from an actual failed nightly run.
+
+Usage:
+  scripts/byo-nightly-setup.sh [--repo owner/name] [--run-id ID] [--workspace DIR] [--default-branch BRANCH]
+
+Defaults:
+  --repo            rhdh-parasol/rhdh-operator
+  --run-id          37719916746
+  --workspace       /tmp/opencode/rhdh-operator-byo-nightly-<run-id>
+  --default-branch  main
+EOF
+}
+
+REPO="rhdh-parasol/rhdh-operator"
+RUN_ID="37719916746"
+DEFAULT_BRANCH="main"
+WORKSPACE=""
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --repo)
+      REPO="$2"; shift 2 ;;
+    --run-id)
+      RUN_ID="$2"; shift 2 ;;
+    --workspace)
+      WORKSPACE="$2"; shift 2 ;;
+    --default-branch)
+      DEFAULT_BRANCH="$2"; shift 2 ;;
+    -h|--help)
+      usage; exit 0 ;;
+    *)
+      echo "Unknown argument: $1" >&2
+      usage
+      exit 1 ;;
+  esac
+done
+
+if [[ -z "$WORKSPACE" ]]; then
+  WORKSPACE="/tmp/opencode/rhdh-operator-byo-nightly-${RUN_ID}"
+fi
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+mkdir -p "$WORKSPACE"/{input,logs,candidate-contexts,agent-output,tmp,validated}
+
+EVENT_PATH="$WORKSPACE/input/event.json"
+OUTPUT_PATH="$WORKSPACE/input/discovery.out"
+SUMMARY_PATH="$WORKSPACE/input/discovery-summary.md"
+MATRIX_PATH="$WORKSPACE/input/matrix.json"
+printf '{}' > "$EVENT_PATH"
+: > "$OUTPUT_PATH"
+: > "$SUMMARY_PATH"
+
+echo "Running discovery against run $RUN_ID in $REPO"
+GITHUB_EVENT_PATH="$EVENT_PATH" \
+GITHUB_REPOSITORY="$REPO" \
+GITHUB_EVENT_NAME="workflow_dispatch" \
+DEFAULT_BRANCH="$DEFAULT_BRANCH" \
+FAILED_RUN_ID="$RUN_ID" \
+GITHUB_OUTPUT="$OUTPUT_PATH" \
+GITHUB_STEP_SUMMARY="$SUMMARY_PATH" \
+python3 "$REPO_ROOT/.fullsend/rhdh/scripts/fullsend_upgrade_discovery.py"
+
+MATRIX_LINE="$(grep '^matrix=' "$OUTPUT_PATH" || true)"
+if [[ -z "$MATRIX_LINE" ]]; then
+  echo "Discovery did not produce a matrix output" >&2
+  exit 1
+fi
+printf '%s\n' "${MATRIX_LINE#matrix=}" > "$MATRIX_PATH"
+
+python3 - "$MATRIX_PATH" "$WORKSPACE" "$REPO" <<'PY'
+import json
+import pathlib
+import subprocess
+import sys
+
+matrix_path = pathlib.Path(sys.argv[1])
+workspace = pathlib.Path(sys.argv[2])
+repo = sys.argv[3]
+matrix = json.loads(matrix_path.read_text(encoding="utf-8"))
+include = matrix.get("include", [])
+if not include:
+    print("No eligible failed E2E jobs were found in this run.")
+    sys.exit(0)
+
+for item in include:
+    run_id = item["run_id"]
+    attempt = item["attempt"]
+    job_id = item["job_id"]
+    from_branch = item["from_branch"]
+    to_branch = item["to_branch"]
+    suite = item["suite"]
+
+    source_sha = subprocess.check_output(
+        ["gh", "api", f"repos/{repo}/branches/{from_branch}", "--jq", ".commit.sha"], text=True
+    ).strip()
+    target_sha = subprocess.check_output(
+        ["gh", "api", f"repos/{repo}/branches/{to_branch}", "--jq", ".commit.sha"], text=True
+    ).strip()
+
+    run_url = f"https://github.com/{repo}/actions/runs/{run_id}"
+    job_url = f"{run_url}/job/{job_id}"
+
+    context = {
+        "repository": repo,
+        "run_id": run_id,
+        "attempt": attempt,
+        "job_id": job_id,
+        "from_branch": from_branch,
+        "to_branch": to_branch,
+        "suite": suite,
+        "source_sha": source_sha,
+        "target_sha": target_sha,
+        "run_url": run_url,
+        "job_url": job_url,
+    }
+
+    context_path = workspace / "candidate-contexts" / f"job-{job_id}.json"
+    context_path.write_text(json.dumps(context, indent=2), encoding="utf-8")
+
+    out_dir = workspace / "agent-output" / f"job-{job_id}"
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    result_template = {
+        "classification": "operator_regression",
+        "summary": "Fill in your diagnosis summary",
+        "evidence": [
+            "Add 1-20 concrete evidence lines from the failed job log"
+        ],
+        "jira_status": "unavailable",
+        "related_jira": [],
+        "failure_signature": "Add one distinctive failure line from logs"
+    }
+    (out_dir / "agent-result.template.json").write_text(
+        json.dumps(result_template, indent=2), encoding="utf-8"
+    )
+
+print(f"Prepared {len(include)} candidate context(s).")
+PY
+
+python3 "$REPO_ROOT/.fullsend/rhdh/scripts/fullsend_upgrade_jira.py" search "$WORKSPACE/input/upgrade-jira-evidence.json"
+
+while IFS= read -r context_file; do
+  job_id="$(basename "$context_file" .json | sed 's/^job-//')"
+  echo "Fetching log for job $job_id"
+  gh api --allow-escape-sequences "repos/$REPO/actions/jobs/$job_id/logs" > "$WORKSPACE/logs/job-$job_id.log"
+done < <(find "$WORKSPACE/candidate-contexts" -name 'job-*.json' | sort)
+
+DEFAULT_EMAIL="$(git config --get user.email || true)"
+cat > "$WORKSPACE/input/jira.env.template" <<EOF
+# Copy this file to jira.env and fill values before running ensure-jira.
+# Use the same token you use for Atlassian MCP.
+FULLSEND_JIRA_EMAIL=${DEFAULT_EMAIL}
+FULLSEND_JIRA_TOKEN=
+EOF
+
+cat > "$WORKSPACE/NEXT_STEPS.md" <<'EOF'
+# BYO-agent next steps
+
+1. Pick one context in `candidate-contexts/job-<job_id>.json`.
+2. Read the matching log in `logs/job-<job_id>.log`.
+3. Have your own agent produce:
+   - `agent-output/job-<job_id>/candidate.patch`
+   - `agent-output/job-<job_id>/agent-result.json`
+4. Run:
+
+```bash
+scripts/byo-nightly-verify.sh --workspace <workspace> --job-id <job_id>
+```
+
+5. If verify passes, run real Kind validation:
+
+```bash
+scripts/byo-nightly-validate.sh --workspace <workspace> --job-id <job_id>
+```
+EOF
+
+echo
+echo "Workspace ready: $WORKSPACE"
+echo "Read: $WORKSPACE/NEXT_STEPS.md"
