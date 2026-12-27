@@ -1,9 +1,6 @@
 # BYO-agent Test
 
-This README shows how to run a real BYO-agent test in plain steps.  
-You do not need Fullsend credentials to run this flow.  
-The scripts pull a real failed nightly run, your agent proposes a fix, and then the same guardrails and validation checks run before any PR-style outcome is considered.  
-In short: this is a safe way to prove the automation works end-to-end before turning it on broadly.
+This README shows how to run a real BYO-agent test that does not require you to have explicit Fullsend credentials. The scripts pull a real failed nightly run, your agent proposes a fix, and then the same guardrails and validation checks run before any PR-style outcome is considered.  
 
 ## 1) Prepare workspace from latest failed nightly
 
