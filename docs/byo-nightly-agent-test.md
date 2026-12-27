@@ -8,7 +8,7 @@ This is the exact copy/paste flow to run a real BYO-agent test.
 cd /home/fndlovu/Documents/RHIDP-18838-pilot-maintainer-triggered-fullsend-fixes-for-nightly-operator-upgrade-failures/parasol-operator/rhdh-operator
 
 WORKSPACE=/tmp/opencode/rhdh-operator-byo-nightly-latest
-scripts/byo-nightly-setup.sh --repo rhdh-parasol/rhdh-operator --default-branch main --workspace "$WORKSPACE"
+.fullsend/rhdh/scripts/byo-nightly-setup.sh --repo rhdh-parasol/rhdh-operator --default-branch main --workspace "$WORKSPACE"
 
 JOB_ID=$(basename "$(ls "$WORKSPACE"/candidate-contexts/job-*.json | head -n1)" .json | sed 's/^job-//')
 echo "WORKSPACE=$WORKSPACE"
@@ -18,7 +18,7 @@ echo "JOB_ID=$JOB_ID"
 If you need a specific run instead of auto-pick:
 
 ```bash
-scripts/byo-nightly-setup.sh --repo rhdh-parasol/rhdh-operator --run-id <RUN_ID> --default-branch main --workspace "$WORKSPACE"
+.fullsend/rhdh/scripts/byo-nightly-setup.sh --repo rhdh-parasol/rhdh-operator --run-id <RUN_ID> --default-branch main --workspace "$WORKSPACE"
 ```
 
 ## 2) Set Jira credentials (same token as Atlassian MCP)
@@ -52,7 +52,7 @@ Expected `agent-result.json` fields:
 ## 4) Run guardrails and Jira ensure
 
 ```bash
-scripts/byo-nightly-verify.sh --workspace "$WORKSPACE" --job-id "$JOB_ID"
+.fullsend/rhdh/scripts/byo-nightly-verify.sh --workspace "$WORKSPACE" --job-id "$JOB_ID"
 ```
 
 This checks patch scope, result schema, and Jira dedupe/create behavior.
@@ -60,7 +60,7 @@ This checks patch scope, result schema, and Jira dedupe/create behavior.
 ## 5) Run real Kind validation
 
 ```bash
-scripts/byo-nightly-validate.sh --workspace "$WORKSPACE" --job-id "$JOB_ID"
+.fullsend/rhdh/scripts/byo-nightly-validate.sh --workspace "$WORKSPACE" --job-id "$JOB_ID"
 ```
 
 This runs real build + Kind + E2E validation using the same validation script as the pilot path.

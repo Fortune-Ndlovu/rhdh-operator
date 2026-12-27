@@ -6,7 +6,7 @@ usage() {
 Run real Kind-based validation for a BYO-agent candidate.
 
 Usage:
-  scripts/byo-nightly-validate.sh --workspace DIR --job-id ID
+  .fullsend/rhdh/scripts/byo-nightly-validate.sh --workspace DIR --job-id ID
 
 Notes:
   - This runs build + Kind + E2E and can take significant time.

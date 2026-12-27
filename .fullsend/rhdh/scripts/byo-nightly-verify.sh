@@ -6,7 +6,7 @@ usage() {
 Verify BYO-agent outputs against the same guardrails used by the worker.
 
 Usage:
-  scripts/byo-nightly-verify.sh --workspace DIR --job-id ID
+  .fullsend/rhdh/scripts/byo-nightly-verify.sh --workspace DIR --job-id ID
 EOF
 }
 

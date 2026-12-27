@@ -6,7 +6,7 @@ usage() {
 Prepare a real BYO-agent workspace from an actual failed nightly run.
 
 Usage:
-  scripts/byo-nightly-setup.sh [--repo owner/name] [--run-id ID] [--workspace DIR] [--default-branch BRANCH]
+  .fullsend/rhdh/scripts/byo-nightly-setup.sh [--repo owner/name] [--run-id ID] [--workspace DIR] [--default-branch BRANCH]
 
 Defaults:
   --repo            rhdh-parasol/rhdh-operator
@@ -226,13 +226,13 @@ cat > "$WORKSPACE/NEXT_STEPS.md" <<'EOF'
 4. Run:
 
 ```bash
-scripts/byo-nightly-verify.sh --workspace <workspace> --job-id <job_id>
+.fullsend/rhdh/scripts/byo-nightly-verify.sh --workspace <workspace> --job-id <job_id>
 ```
 
 5. If verify passes, run real Kind validation:
 
 ```bash
-scripts/byo-nightly-validate.sh --workspace <workspace> --job-id <job_id>
+.fullsend/rhdh/scripts/byo-nightly-validate.sh --workspace <workspace> --job-id <job_id>
 ```
 EOF
 
