@@ -1,95 +1,73 @@
-# BYO-agent real test environment (RHIDP-18838)
+# BYO-agent real test runbook (RHIDP-18838)
 
-This runbook sets up a **real** test harness around the nightly-failure pilot
-without requiring Fullsend credentials. Your own agent produces
-`candidate.patch` and `agent-result.json`; the same repository guardrails,
-validation script, Jira ensure logic, and PR-body rules are then applied.
+This is the exact copy/paste flow to run a real BYO-agent test.
 
-## What I created
-
-I added three helper scripts:
-
-- `scripts/byo-nightly-setup.sh`
-- `scripts/byo-nightly-verify.sh`
-- `scripts/byo-nightly-validate.sh`
-
-They use the existing pilot scripts under `.fullsend/rhdh/scripts/`.
-
-## How I created the environment
-
-From repository root (auto-pick latest failed nightly with an eligible E2E
-candidate):
+## 1) Prepare workspace from latest failed nightly
 
 ```bash
-scripts/byo-nightly-setup.sh --repo rhdh-parasol/rhdh-operator --default-branch main
+cd /home/fndlovu/Documents/RHIDP-18838-pilot-maintainer-triggered-fullsend-fixes-for-nightly-operator-upgrade-failures/parasol-operator/rhdh-operator
+
+WORKSPACE=/tmp/opencode/rhdh-operator-byo-nightly-latest
+scripts/byo-nightly-setup.sh --repo rhdh-parasol/rhdh-operator --default-branch main --workspace "$WORKSPACE"
+
+JOB_ID=$(basename "$(ls "$WORKSPACE"/candidate-contexts/job-*.json | head -n1)" .json | sed 's/^job-//')
+echo "WORKSPACE=$WORKSPACE"
+echo "JOB_ID=$JOB_ID"
 ```
 
-To force a specific run instead:
+If you need a specific run instead of auto-pick:
 
 ```bash
-scripts/byo-nightly-setup.sh \
-  --repo rhdh-parasol/rhdh-operator \
-  --run-id 37719916746 \
-  --default-branch main
+scripts/byo-nightly-setup.sh --repo rhdh-parasol/rhdh-operator --run-id <RUN_ID> --default-branch main --workspace "$WORKSPACE"
 ```
 
-This creates a workspace at:
-
-`/tmp/opencode/rhdh-operator-byo-nightly-37719916746`
-
-and prepares:
-
-- `input/discovery.out` and `input/discovery-summary.md`
-- `candidate-contexts/job-113124974273.json`
-- `logs/job-113124974273.log` (real failed job log)
-- `agent-output/job-113124974273/agent-result.template.json`
-- `input/jira.env.template`
-- `NEXT_STEPS.md`
-
-The selected candidate for this run is:
-
-- `run_id`: `37719916746`
-- `job_id`: `113124974273`
-- `suite`: `nightly_e2e`
-- `from_branch`: `main`
-- `to_branch`: `main`
-
-## Use your Jira credentials
-
-Use the same token as your Atlassian MCP token:
+## 2) Set Jira credentials (same token as Atlassian MCP)
 
 ```bash
-export FULLSEND_JIRA_EMAIL="<your-email>"
+export FULLSEND_JIRA_EMAIL="fndlovu@redhat.com"
 export FULLSEND_JIRA_TOKEN="<same-token-you-use-in-atlassian-mcp>"
 ```
 
-Do not commit these values.
+## 3) Run your own agent
 
-## Real test flow
+Agent reads:
 
-1. Have your own agent read:
-   - `candidate-contexts/job-113124974273.json`
-   - `logs/job-113124974273.log`
+- `$WORKSPACE/candidate-contexts/job-$JOB_ID.json`
+- `$WORKSPACE/logs/job-$JOB_ID.log`
 
-2. Agent writes:
-   - `agent-output/job-113124974273/candidate.patch`
-   - `agent-output/job-113124974273/agent-result.json`
+Agent must write:
 
-3. Run guardrail + Jira ensure checks:
+- `$WORKSPACE/agent-output/job-$JOB_ID/candidate.patch`
+- `$WORKSPACE/agent-output/job-$JOB_ID/agent-result.json`
+
+Expected `agent-result.json` fields:
+
+- `classification`
+- `summary`
+- `evidence`
+- `jira_status`
+- `related_jira`
+- `failure_signature`
+
+## 4) Run guardrails and Jira ensure
 
 ```bash
-scripts/byo-nightly-verify.sh \
-  --workspace /tmp/opencode/rhdh-operator-byo-nightly-37719916746 \
-  --job-id 113124974273
+scripts/byo-nightly-verify.sh --workspace "$WORKSPACE" --job-id "$JOB_ID"
 ```
 
-4. Run full Kind-based validation (real build + real e2e run):
+This checks patch scope, result schema, and Jira dedupe/create behavior.
+
+## 5) Run real Kind validation
 
 ```bash
-scripts/byo-nightly-validate.sh \
-  --workspace /tmp/opencode/rhdh-operator-byo-nightly-37719916746 \
-  --job-id 113124974273
+scripts/byo-nightly-validate.sh --workspace "$WORKSPACE" --job-id "$JOB_ID"
 ```
 
-If step 4 succeeds, you have a real end-to-end BYO-agent validation of the
-same path the workflow uses before draft-PR publication.
+This runs real build + Kind + E2E validation using the same validation script as the pilot path.
+
+## Success criteria
+
+- Step 4 exits 0.
+- Step 5 exits 0.
+- Validation artifacts are written under:
+  - `$WORKSPACE/validated/job-$JOB_ID/`
