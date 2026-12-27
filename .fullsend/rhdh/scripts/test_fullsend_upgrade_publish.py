@@ -65,7 +65,8 @@ class PublicationTest(unittest.TestCase):
             repo.mkdir()
             artifact.mkdir()
             result = json.dumps({"classification": "operator_regression", "summary": "A failure",
-                                 "related_jira": ["RHDHBUGS-123"]}).encode()
+                                 "related_jira": ["RHDHBUGS-123"],
+                                 "failure_signature": "[FAIL] Operator upgrade with existing instances"}).encode()
             (artifact / "candidate.patch").write_bytes(self.patch)
             (artifact / "agent-result.json").write_bytes(result)
             metadata = dict(self.metadata, result_sha256=hashlib.sha256(result).hexdigest())
@@ -86,13 +87,16 @@ class PublicationTest(unittest.TestCase):
 
             with patch.dict(os.environ, env, clear=True), patch("fullsend_upgrade_publish.run", side_effect=fake_run), \
                  patch("fullsend_upgrade_publish.check_patch", return_value=["pkg/example.go"]), \
-                 patch("fullsend_upgrade_publish.check_git_paths"), contextlib.redirect_stdout(io.StringIO()):
+                 patch("fullsend_upgrade_publish.check_git_paths"), \
+                 patch("fullsend_upgrade_publish.ensure_jira_issue", return_value=("RHDHBUGS-123", "existing")), \
+                 contextlib.redirect_stdout(io.StringIO()):
                 main()
             create = next(call for call in calls if call[:3] == ("gh", "pr", "create"))
             self.assertIn("--draft", create)
             self.assertLess(next(i for i, c in enumerate(calls) if c[:2] == ("gh", "api")),
                             next(i for i, c in enumerate(calls) if c[:2] == ("git", "push")))
             body = (artifact / "pr-body.md").read_text(encoding="utf-8")
+            self.assertIn("## Which issue(s) does this PR fix or relate to", body)
             self.assertIn("https://redhat.atlassian.net/browse/RHDHBUGS-123", body)
 
 

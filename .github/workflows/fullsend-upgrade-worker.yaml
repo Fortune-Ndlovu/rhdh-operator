@@ -59,7 +59,7 @@ jobs:
         env:
           FULLSEND_JIRA_TOKEN: ${{ secrets.FULLSEND_JIRA_TOKEN }}
           FULLSEND_JIRA_EMAIL: ${{ secrets.FULLSEND_JIRA_EMAIL }}
-        run: python3 .fullsend/rhdh/scripts/fullsend_upgrade_jira.py "$RUNNER_TEMP/upgrade-jira-evidence.json"
+        run: python3 .fullsend/rhdh/scripts/fullsend_upgrade_jira.py search "$RUNNER_TEMP/upgrade-jira-evidence.json"
       - name: Diagnose and prepare candidate
         uses: fullsend-ai/fullsend@d11de3ea0dde5aa652110b6716c19e000c426df7 # v0.57.1
         env:
@@ -221,6 +221,8 @@ jobs:
       - name: Publish draft PR
         env:
           GH_TOKEN: ${{ github.token }}
+          FULLSEND_JIRA_TOKEN: ${{ secrets.FULLSEND_JIRA_TOKEN }}
+          FULLSEND_JIRA_EMAIL: ${{ secrets.FULLSEND_JIRA_EMAIL }}
           TARGET_REPO_DIR: ${{ github.workspace }}/target-repo
           VERIFIED_ARTIFACT_DIR: ${{ runner.temp }}/validated
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}

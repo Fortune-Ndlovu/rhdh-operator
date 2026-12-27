@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 from fullsend_upgrade_candidate import check_git_paths, check_patch
+from fullsend_upgrade_jira import ensure_issue
 
 
 SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -47,6 +48,29 @@ def validate_metadata(data, env, patch_bytes, result_bytes):
 
 def run(*args, cwd=None):
     return subprocess.check_output(args, cwd=cwd, text=True).strip()
+
+
+def ensure_jira_issue(metadata, result, run_url):
+    signature = result.get("failure_signature")
+    if not isinstance(signature, str) or not signature.strip():
+        raise ValueError("diagnosis is missing a failure signature for Jira lookup")
+    context = {
+        "repository": metadata["repository"],
+        "suite": metadata["suite"],
+        "from_branch": metadata["from_branch"],
+        "to_branch": metadata["to_branch"],
+        "failure_signature": signature.strip(),
+        "run_url": run_url,
+        "job_url": f"{run_url}/job/{metadata['job_id']}",
+    }
+    jira = ensure_issue(
+        os.environ.get("FULLSEND_JIRA_TOKEN", ""),
+        os.environ.get("FULLSEND_JIRA_EMAIL", ""),
+        context,
+    )
+    if jira.get("status") not in {"existing", "created"} or not isinstance(jira.get("issue_key"), str):
+        raise ValueError(f"Jira issue was not ensured: {jira.get('reason', 'unknown error')}")
+    return jira["issue_key"], jira["status"]
 
 
 def main():
@@ -103,17 +127,30 @@ def main():
     suite_description = (f"Upgrade: `{metadata['from_branch']}` → `{metadata['to_branch']}`"
                          if metadata["suite"] == "upgrade" else f"Nightly E2E: `{metadata['to_branch']}`")
     test_command = "make test-e2e-upgrade" if metadata["suite"] == "upgrade" else "make test-e2e"
-    body = ("## Nightly operator failure\n\n"
-            f"Agent diagnosis (verify during review):\n\n{quoted_summary}\n\n"
-            f"- Failed run: {run_url} (attempt {metadata['attempt']}, job {metadata['job_id']})\n"
-            f"- {suite_description}\n"
-            f"- Classification: `{metadata['classification']}`\n"
-            f"- Source / target commits: `{metadata['source_sha']}` / `{metadata['target_sha']}`\n"
-            f"- Validation: {validation_url} — baseline failed and candidate passed `{test_command}`.\n\n"
-            "Source and target revisions were resolved after the failed run; image tags may have moved.\n\n"
-            "This draft requires human review.\n")
+    jira_key, jira_status = ensure_jira_issue(metadata, result, run_url)
+    body = (
+        "## Description\n\n"
+        "Automated fix candidate for a nightly operator failure, produced only after reproducing the baseline failure and validating the candidate patch.\n\n"
+        f"Agent diagnosis (verify during review):\n\n{quoted_summary}\n\n"
+        "## Which issue(s) does this PR fix or relate to\n\n"
+        f"https://redhat.atlassian.net/browse/{jira_key}\n\n"
+        "## PR acceptance criteria\n\n"
+        "- [x] Tests\n"
+        "- [ ] Documentation\n\n"
+        "## How to test changes / Special notes to the reviewer\n\n"
+        f"- Failed run: {run_url} (attempt {metadata['attempt']}, job {metadata['job_id']})\n"
+        f"- {suite_description}\n"
+        f"- Jira handling: `{jira_status}`\n"
+        f"- Classification: `{metadata['classification']}`\n"
+        f"- Source / target commits: `{metadata['source_sha']}` / `{metadata['target_sha']}`\n"
+        f"- Validation: {validation_url} — baseline failed and candidate passed `{test_command}`.\n\n"
+        "Source and target revisions were resolved after the failed run; image tags may have moved.\n\n"
+        "## Container Images\n\n"
+        "Container images are built and pushed to Quay automatically when relevant files change.\n"
+        "Image links will be posted in a PR comment once the push completes.\n"
+    )
     if result.get("related_jira"):
-        body += "\nPossible related public Jira issues (verify relevance):\n"
+        body += "\nAdditional related public Jira candidates from diagnosis (verify relevance):\n"
         body += "".join(f"- https://redhat.atlassian.net/browse/{key}\n" for key in result["related_jira"])
     body_file = artifact / "pr-body.md"
     body_file.write_text(body, encoding="utf-8")

@@ -53,14 +53,18 @@ to create pull requests. This path has not been tested with a real token.
 
 ## Jira and privacy
 
-The optional `FULLSEND_JIRA_TOKEN` and `FULLSEND_JIRA_EMAIL` are used only on the
-runner for a broad keyword search. The agent receives its coarse status, never
-authenticated issue details or credentials. A separate anonymous search gives
-the agent public candidate keys and titles. It can suggest up to three as
-possible matches; the runner verifies that every suggested key appeared in the
-anonymous result before a PR can list it. Relevance is not guaranteed and a
-maintainer must check it. If anonymous access is unavailable, no keys are
-exposed. The pilot never creates or edits Jira issues.
+The optional `FULLSEND_JIRA_TOKEN` and `FULLSEND_JIRA_EMAIL` are used only on
+the runner. The diagnosis agent gets only coarse search status plus anonymous
+candidate keys and titles; it never receives Jira credentials or authenticated
+issue payloads. It can suggest up to three possible related issues, and the
+runner rejects any key that was not present in the anonymous result.
+
+Before publishing a draft PR, the trusted runner computes a deterministic
+failure fingerprint from repository, suite, branch pair, and failure signature.
+It first searches for an open Jira issue carrying that fingerprint. If found,
+the PR links that issue. If not found, it creates a new `RHDHBUGS` bug and then
+links it. If Jira cannot be searched or the bug cannot be created, publishing
+stops and the workflow hands off to a human.
 
 ## Limits and stop controls
 
@@ -87,7 +91,7 @@ exposed. The pilot never creates or edits Jira issues.
   workflow and agent must be available in the repository before this can be
   tested there.
 - When the agent cannot make a fix, the workflow records the outcome in Actions;
-  it does not notify, assign, or create a ticket for a maintainer.
+  it does not notify or assign a maintainer.
 - Remove or set `FULLSEND_OPERATOR_UPGRADE_ENABLED=false` to stop new discovery;
   cancel an active Actions run to stop work already started. The separate
   `/fs-fix-stop` PR command does not cancel this workflow. Remove or set
