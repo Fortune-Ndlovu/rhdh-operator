@@ -1,12 +1,13 @@
-# BYO-agent real test runbook (RHIDP-18838)
+# BYO-agent Test
 
-This is the exact copy/paste flow to run a real BYO-agent test.
+This README shows how to run a real BYO-agent test in plain steps.  
+You do not need Fullsend credentials to run this flow.  
+The scripts pull a real failed nightly run, your agent proposes a fix, and then the same guardrails and validation checks run before any PR-style outcome is considered.  
+In short: this is a safe way to prove the automation works end-to-end before turning it on broadly.
 
 ## 1) Prepare workspace from latest failed nightly
 
 ```bash
-cd /home/fndlovu/Documents/RHIDP-18838-pilot-maintainer-triggered-fullsend-fixes-for-nightly-operator-upgrade-failures/parasol-operator/rhdh-operator
-
 WORKSPACE=/tmp/opencode/rhdh-operator-byo-nightly-latest
 .fullsend/rhdh/scripts/byo-nightly-setup.sh --repo rhdh-parasol/rhdh-operator --default-branch main --workspace "$WORKSPACE"
 
@@ -21,11 +22,11 @@ If you need a specific run instead of auto-pick:
 .fullsend/rhdh/scripts/byo-nightly-setup.sh --repo rhdh-parasol/rhdh-operator --run-id <RUN_ID> --default-branch main --workspace "$WORKSPACE"
 ```
 
-## 2) Set Jira credentials (same token as Atlassian MCP)
+## 2) Set Jira credentials
 
 ```bash
-export FULLSEND_JIRA_EMAIL="fndlovu@redhat.com"
-export FULLSEND_JIRA_TOKEN="<same-token-you-use-in-atlassian-mcp>"
+export FULLSEND_JIRA_EMAIL=""
+export FULLSEND_JIRA_TOKEN=""
 ```
 
 ## 3) Run your own agent
