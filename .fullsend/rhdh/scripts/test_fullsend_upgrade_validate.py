@@ -14,6 +14,9 @@ FAKE_TOOL = r'''#!/usr/bin/env python3
 import json, os, sys
 name = os.path.basename(sys.argv[0])
 args = sys.argv[1:]
+if name in {"make", "kind"} and "TOOLS_TRACE_FILE" in os.environ:
+    with open(os.environ["TOOLS_TRACE_FILE"], "a", encoding="utf-8") as stream:
+        stream.write(name + " " + " ".join(args) + "\n")
 if name == "make" and any(key.startswith("FULLSEND_JIRA_") for key in os.environ):
     print("Jira credentials reached a build/test process", file=sys.stderr)
     sys.exit(8)
@@ -89,7 +92,9 @@ class ValidationFlowTest(unittest.TestCase):
         result.write_text(json.dumps({"classification": "operator_regression",
                                       "failure_signature": "distinctive failure message"}), encoding="utf-8")
         original = self.root / "original.log"
-        original.write_text("preserves existing instances during upgrade\ndistinctive failure message\n", encoding="utf-8")
+        original.write_text("preserves existing instances during upgrade\ndistinctive failure message\n"
+                            "Summarizing 1 Failure:\n"
+                            "FAIL! -- 0 Passed | 1 Failed | 0 Pending | 0 Skipped\n", encoding="utf-8")
         self.env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", GITHUB_ACTIONS="true",
                         GITHUB_RUN_ID="101", GITHUB_REPOSITORY="org/repo", RUNNER_TEMP=str(self.root),
                         CONTROL_DIR=str(control), BASELINE_DIR=str(self.root / "baseline"),
@@ -122,6 +127,20 @@ class ValidationFlowTest(unittest.TestCase):
         self.assertEqual(data["suite"], "nightly_e2e")
         runs = (self.root / "tests-run.txt").read_text(encoding="utf-8").splitlines()
         self.assertEqual(runs[2::3], ["test-e2e", "test-e2e"])
+
+    def test_multiple_original_failures_hand_off_before_building_or_creating_a_cluster(self):
+        Path(self.env["ORIGINAL_LOG"]).write_text(
+            "preserves existing instances during upgrade\ndistinctive failure message\n"
+            "Summarizing 5 Failures:\n"
+            "FAIL! -- 0 Passed | 5 Failed | 0 Pending | 3 Skipped\n"
+        )
+        trace = self.root / "build-and-cluster-tools.log"
+        result = self.run_validation(FAILURE_SUITE="nightly_e2e", TOOLS_TRACE_FILE=str(trace))
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("5 failed specs", result.stdout)
+        self.assertIn("human triage", result.stdout)
+        self.assertFalse(trace.exists(), "Preflight must stop before make or kind is invoked")
+        self.assertFalse((self.root / "validated/validation.json").exists())
 
     def test_baseline_must_fail_and_candidate_must_pass(self):
         for options in ({"BASELINE_PASSES": "1"}, {"CANDIDATE_FAILS": "1"}):

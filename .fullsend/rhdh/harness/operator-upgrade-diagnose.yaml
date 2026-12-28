@@ -8,6 +8,7 @@ privilege_levels:
 slug: fullsend-ai-triage
 timeout_minutes: 60
 input_source: external
+post_script: rhdh/scripts/record-validated-output.py
 
 host_files:
   - src: ${GOOGLE_APPLICATION_CREDENTIALS}

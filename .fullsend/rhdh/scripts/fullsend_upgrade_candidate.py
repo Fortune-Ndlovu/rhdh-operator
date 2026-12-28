@@ -49,19 +49,26 @@ def check_patch(text, repo):
 
 
 def find_candidate(artifact):
-    outputs = []
     # The composite action's output base contains one Fullsend run directory.
     runs = [path for path in Path(artifact).iterdir() if path.is_dir() and not path.is_symlink()]
     if len(runs) != 1:
         raise ValueError("expected exactly one Fullsend run directory")
-    for result in runs[0].glob("iteration-*/output/agent-result.json"):
-        match = re.fullmatch(r"iteration-(\d+)", result.parent.parent.name)
-        if match:
-            outputs.append((int(match.group(1)), result))
-    if not outputs:
-        raise ValueError("Fullsend did not provide a diagnosis")
-    result_path = max(outputs, key=lambda item: item[0])[1]
+    selection = runs[0] / "validated-output.json"
+    if not selection.is_file() or selection.is_symlink():
+        raise ValueError("Fullsend did not record its validated output")
+    record = json.loads(selection.read_text(encoding="utf-8"))
+    if (not isinstance(record, dict) or set(record) != {"output"}
+            or not isinstance(record["output"], str)
+            or not re.fullmatch(r"iteration-[1-9][0-9]*/output", record["output"])):
+        raise ValueError("invalid validated output record")
+    output = runs[0] / record["output"]
+    result_path = output / "agent-result.json"
+    if (output.parent.is_symlink() or output.is_symlink()
+            or result_path.is_symlink() or not result_path.is_file()):
+        raise ValueError("validated diagnosis is not a regular output file")
     result = json.loads(result_path.read_text(encoding="utf-8"))
+    if not isinstance(result, dict):
+        raise ValueError("diagnosis must be a JSON object")
     if result.get("classification") != "operator_regression":
         return None, result
     patch = result_path.parent / "candidate.patch"
@@ -111,10 +118,10 @@ def main():
         if not args.artifact or not args.result or not args.jira:
             raise ValueError("extract requires --artifact, --result and --jira")
         source, result = find_candidate(args.artifact)
+        check_result(result, json.loads(Path(args.jira).read_text(encoding="utf-8")))
         if source is None:
             print("No eligible patch; hand off the diagnosis")
             return 2
-        check_result(result, json.loads(Path(args.jira).read_text(encoding="utf-8")))
         patch_text = source.read_text(encoding="utf-8")
         paths = check_patch(patch_text, args.repo)
         shutil.copyfile(source, args.patch)

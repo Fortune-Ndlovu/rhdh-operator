@@ -34,7 +34,7 @@ jobs:
       contents: read
       id-token: write
     outputs:
-      eligible: ${{ steps.extract.outputs.eligible }}
+      eligible: ${{ steps.extract.outputs.eligible || 'false' }}
       target_sha: ${{ steps.refs.outputs.target_sha }}
       source_sha: ${{ steps.refs.outputs.source_sha }}
       patch_sha: ${{ steps.extract.outputs.patch_sha }}
@@ -60,12 +60,33 @@ jobs:
           source=$(gh api "repos/${GITHUB_REPOSITORY}/branches/${UPGRADE_FROM_BRANCH}" --jq .commit.sha)
           [[ "$target" =~ ^[0-9a-f]{40}$ && "$source" =~ ^[0-9a-f]{40}$ ]]
           printf 'target_sha=%s\nsource_sha=%s\n' "$target" "$source" >> "$GITHUB_OUTPUT"
+      - name: Check original E2E failure
+        id: preflight
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/${GITHUB_REPOSITORY}/actions/jobs/${UPGRADE_JOB_ID}/logs" > "$RUNNER_TEMP/original-upgrade.log"
+          set +e
+          python3 .fullsend/rhdh/scripts/fullsend_upgrade_failure.py --preflight-log "$RUNNER_TEMP/original-upgrade.log" \
+            > "$RUNNER_TEMP/upgrade-preflight.txt"
+          status=$?
+          set -e
+          if [[ "$status" -eq 2 ]]; then
+            echo 'supported=false' >> "$GITHUB_OUTPUT"
+            cat "$RUNNER_TEMP/upgrade-preflight.txt" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          [[ "$status" -eq 0 ]]
+          echo 'supported=true' >> "$GITHUB_OUTPUT"
       - name: Search for potential Jira matches
+        if: steps.preflight.outputs.supported == 'true'
         env:
           FULLSEND_JIRA_TOKEN: ${{ secrets.FULLSEND_JIRA_TOKEN }}
           FULLSEND_JIRA_EMAIL: ${{ secrets.FULLSEND_JIRA_EMAIL }}
         run: python3 .fullsend/rhdh/scripts/fullsend_upgrade_jira.py search "$RUNNER_TEMP/upgrade-jira-evidence.json"
       - name: Diagnose and prepare candidate
+        if: steps.preflight.outputs.supported == 'true'
         uses: fullsend-ai/fullsend@d11de3ea0dde5aa652110b6716c19e000c426df7 # v0.57.1
         env:
           GH_TOKEN: ${{ github.token }}
@@ -88,9 +109,12 @@ jobs:
           gcp_project_id: ${{ secrets.FULLSEND_GCP_PROJECT_ID }}
       - name: Extract eligible candidate
         id: extract
+        if: steps.preflight.outputs.supported == 'true'
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/candidate"
+          # The trusted Fullsend post-script records which iteration passed.
+          # Extraction fails closed if that record is absent or invalid.
           set +e
           python3 .fullsend/rhdh/scripts/fullsend_upgrade_candidate.py extract --repo target-repo --artifact output \
             --patch "$RUNNER_TEMP/candidate/candidate.patch" --result "$RUNNER_TEMP/candidate/agent-result.json" \

@@ -20,6 +20,9 @@ done < <(compgen -e)
 [[ "${GITHUB_RUN_ID}" =~ ^[0-9]+$ && "${UPGRADE_JOB_ID}" =~ ^[0-9]+$ ]]
 [[ "${FAILURE_SUITE}" == upgrade || "${FAILURE_SUITE}" == nightly_e2e ]]
 
+# Match the pilot's single-spec baseline gate before any build or cluster work.
+python3 "${CONTROL_DIR}/.fullsend/rhdh/scripts/fullsend_upgrade_failure.py" --preflight-log "${ORIGINAL_LOG}"
+
 # This runner must not use its inherited kubeconfig or a shared cluster.
 export KUBECONFIG="${RUNNER_TEMP}/fullsend-upgrade.kubeconfig"
 cluster="fullsend-upgrade-${GITHUB_RUN_ID}-${UPGRADE_JOB_ID}"

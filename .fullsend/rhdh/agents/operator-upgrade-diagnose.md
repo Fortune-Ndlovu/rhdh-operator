@@ -19,6 +19,12 @@ Read the GitHub Actions job log using `gh api` for
 `repos/$REPO_FULL_NAME/actions/jobs/$UPGRADE_JOB_ID/logs`. Use the run and job
 URLs as evidence. Verify that logs correspond to the selected job and attempt;
 if logs are unavailable, incomplete, stale, or ambiguous, report `needs_human`.
+The pilot supports exactly one identifiable failed spec. If multiple specs
+failed, or the count is unclear, report `needs_human` without a patch. Keep the
+full-suite test selection unchanged.
+Compare the original checkout revision and logged operator image digest with
+the current checkout and installer image reference. Cite verified values in
+`evidence`; say when the image's source revision or digest is unavailable.
 Read relevant operator and test code to distinguish an operator regression,
 test defect, image problem, infrastructure problem, and unknown cause. An E2E
 step failing is not itself proof that the operator is at fault.

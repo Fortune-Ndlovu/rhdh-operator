@@ -8,6 +8,21 @@ import sys
 from pathlib import Path
 
 
+def original_failed_spec_count(log):
+    text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", log)
+    text = re.sub(r"(?m)^\d{4}-\d{2}-\d{2}T[\d:.]+Z[ \t]?", "", text)
+    summaries = list(re.finditer(r"^Summarizing ([1-9][0-9]*) Failures?:[ \t]*$", text, re.MULTILINE))
+    results = list(re.finditer(
+        r"^(FAIL!|SUCCESS!) -- [0-9]+ Passed \| ([0-9]+) Failed \| [0-9]+ Pending"
+        r"(?: \| [0-9]+ Skipped)?[ \t]*$", text, re.MULTILINE
+    ))
+    if (not summaries or not results or results[-1].group(1) != "FAIL!"
+            or summaries[-1].end() > results[-1].start()
+            or summaries[-1].group(1) != results[-1].group(2)):
+        raise ValueError("original job has no consistent final Ginkgo failure count")
+    return int(summaries[-1].group(1))
+
+
 def validate_signature(signature):
     if (not isinstance(signature, str) or not 12 <= len(signature.strip()) <= 300
             or any(ord(char) < 32 for char in signature)):
@@ -54,11 +69,28 @@ def check_candidate(baseline_spec, report):
 if __name__ == "__main__":
     try:
         parser = argparse.ArgumentParser()
-        parser.add_argument("result")
+        parser.add_argument("result", nargs="?")
+        parser.add_argument("--preflight-log")
         parser.add_argument("--baseline")
         parser.add_argument("--original-log")
         parser.add_argument("--candidate")
         args = parser.parse_args()
+        if args.preflight_log:
+            if args.result or args.baseline or args.original_log or args.candidate:
+                parser.error("--preflight-log cannot be combined with result validation")
+            try:
+                count = original_failed_spec_count(Path(args.preflight_log).read_text(encoding="utf-8"))
+            except ValueError:
+                print("Original E2E job has no reliable failure count; hand off for human triage.")
+                sys.exit(2)
+            if count != 1:
+                print(f"Original E2E job has {count} failed specs; exactly one is supported. "
+                      "Hand off for human triage.")
+                sys.exit(2)
+            print("Original E2E job has one identifiable failed spec")
+            sys.exit(0)
+        if not args.result:
+            parser.error("result or --preflight-log is required")
         result = json.loads(Path(args.result).read_text(encoding="utf-8"))
         validate_signature(result["failure_signature"])
         if args.baseline:
