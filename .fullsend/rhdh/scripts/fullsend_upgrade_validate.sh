@@ -2,8 +2,8 @@
 # Run only on the isolated, read-only GitHub Actions validation runner.
 set -euo pipefail
 
-# BYO callers may have exported host credentials. None are needed to build
-# or run the isolated candidate. Keep them out of every child process.
+# Inherited credentials are not needed to build or run the isolated candidate.
+# Keep them out of every child process.
 while IFS= read -r name; do
   case "$name" in
     FULLSEND_JIRA_*|FULLSEND_GCP_*|FULLSEND_GITHUB_*|GH_TOKEN|GITHUB_TOKEN|GH_ENTERPRISE_TOKEN|GITHUB_ENTERPRISE_TOKEN|PUSH_TOKEN|REVIEW_TOKEN|GOOGLE_APPLICATION_CREDENTIALS|GCP_OIDC_TOKEN_FILE|ACTIONS_ID_TOKEN_REQUEST_TOKEN|ACTIONS_ID_TOKEN_REQUEST_URL)
