@@ -50,7 +50,7 @@ def run(*args, cwd=None):
     return subprocess.check_output(args, cwd=cwd, text=True).strip()
 
 
-def ensure_jira_issue(metadata, result, run_url):
+def ensure_jira_issue(metadata, result, run_url, existing_key=None, opener=None):
     signature = result.get("failure_signature")
     if not isinstance(signature, str) or not signature.strip():
         raise ValueError("diagnosis is missing a failure signature for Jira lookup")
@@ -63,17 +63,20 @@ def ensure_jira_issue(metadata, result, run_url):
         "run_url": run_url,
         "job_url": f"{run_url}/job/{metadata['job_id']}",
     }
+    if existing_key:
+        context["existing_issue_key"] = existing_key
     jira = ensure_issue(
         os.environ.get("FULLSEND_JIRA_TOKEN", ""),
         os.environ.get("FULLSEND_JIRA_EMAIL", ""),
         context,
+        **({"opener": opener} if opener is not None else {}),
     )
     if jira.get("status") not in {"existing", "created"} or not isinstance(jira.get("issue_key"), str):
         raise ValueError(f"Jira issue was not ensured: {jira.get('reason', 'unknown error')}")
     return jira["issue_key"], jira["status"]
 
 
-def main():
+def main(opener=None):
     repo_dir = Path(os.environ["TARGET_REPO_DIR"]).resolve()
     artifact = Path(os.environ["VERIFIED_ARTIFACT_DIR"]).resolve()
     patch = artifact / "candidate.patch"
@@ -99,35 +102,55 @@ def main():
     if local_sha != metadata["target_sha"] or remote_sha != local_sha:
         raise ValueError("target branch moved since candidate validation")
     branch = f"fullsend/upgrade-{metadata['run_id']}-{metadata['attempt']}-{metadata['job_id']}"
-    if run("git", "ls-remote", "--heads", "origin", f"refs/heads/{branch}", cwd=repo_dir):
-        raise ValueError("candidate branch already exists; do not push or retry automatically")
-    existing = run("gh", "pr", "list", "--repo", metadata["repository"], "--state", "open",
-                   "--head", branch, "--base", metadata["to_branch"], "--json", "number", "--jq", ". | length")
-    if existing != "0":
-        raise ValueError("candidate PR already exists")
-
+    remote_branch = run("git", "ls-remote", "--heads", "origin", f"refs/heads/{branch}", cwd=repo_dir)
     run("git", "checkout", "-b", branch, cwd=repo_dir)
     run("git", "apply", "--", str(patch), cwd=repo_dir)
     run("git", "add", "--", *paths, cwd=repo_dir)
-    run("git", "-c", "user.name=github-actions[bot]", "-c",
-        "user.email=41898282+github-actions[bot]@users.noreply.github.com",
-        "commit", "-m", "fix: address nightly operator failure", cwd=repo_dir)
-    run("gh", "auth", "setup-git")
-    run("git", "push", "origin", f"HEAD:refs/heads/{branch}", cwd=repo_dir)
+    existing_key = None
+    if remote_branch:
+        remote_commit = remote_branch.split()[0]
+        if not SHA.fullmatch(remote_commit):
+            raise ValueError("invalid existing branch revision")
+        run("git", "fetch", "--no-tags", "origin", f"refs/heads/{branch}", cwd=repo_dir)
+        if (run("git", "show", "-s", "--format=%P", remote_commit, cwd=repo_dir) != local_sha
+                or run("git", "show", "-s", "--format=%T", remote_commit, cwd=repo_dir)
+                != run("git", "write-tree", cwd=repo_dir)):
+            raise ValueError("existing candidate branch differs; human review required")
+        message = run("git", "show", "-s", "--format=%B", remote_commit, cwd=repo_dir)
+        keys = re.findall(r"^Fullsend-Jira: ((?:RHDHBUGS|RHIDP)-[1-9][0-9]*)$", message, re.MULTILINE)
+        if len(keys) != 1:
+            raise ValueError("existing candidate branch has no unique Jira association")
+        existing_key = keys[0]
+    existing = run("gh", "pr", "list", "--repo", metadata["repository"], "--state", "all",
+                   "--head", branch, "--base", metadata["to_branch"], "--json", "number", "--jq", ". | length")
+    if existing != "0":
+        print("Candidate PR already exists; no changes made")
+        return
+
+    run_url = f"{server}/{metadata['repository']}/actions/runs/{metadata['run_id']}"
+    jira_options = {"opener": opener} if opener is not None else {}
+    if existing_key:
+        jira_key, jira_status = ensure_jira_issue(metadata, result, run_url, existing_key=existing_key, **jira_options)
+    else:
+        jira_key, jira_status = ensure_jira_issue(metadata, result, run_url, **jira_options)
+    if not remote_branch:
+        run("git", "-c", "user.name=github-actions[bot]", "-c",
+            "user.email=41898282+github-actions[bot]@users.noreply.github.com",
+            "commit", "-m", "fix: address nightly operator failure", "-m", f"Fullsend-Jira: {jira_key}", cwd=repo_dir)
+        run("gh", "auth", "setup-git")
+        run("git", "push", "origin", f"HEAD:refs/heads/{branch}", cwd=repo_dir)
     # Refuse to open a PR if the base changed during the push. The new branch is
     # left in place for a maintainer; never force-push or delete it.
     remote_sha = run("gh", "api", f"repos/{metadata['repository']}/branches/{metadata['to_branch']}",
                      "--jq", ".commit.sha")
     if remote_sha != local_sha:
         raise ValueError("target branch moved after push; branch retained without a PR")
-    run_url = f"{server}/{metadata['repository']}/actions/runs/{metadata['run_id']}"
     validation_url = f"{server}/{metadata['repository']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
     quoted_summary = "\n".join("> " + html.escape(line).replace("@", "@\u200b")
                                for line in summary.strip().splitlines())
     suite_description = (f"Upgrade: `{metadata['from_branch']}` → `{metadata['to_branch']}`"
                          if metadata["suite"] == "upgrade" else f"Nightly E2E: `{metadata['to_branch']}`")
     test_command = "make test-e2e-upgrade" if metadata["suite"] == "upgrade" else "make test-e2e"
-    jira_key, jira_status = ensure_jira_issue(metadata, result, run_url)
     body = (
         "## Description\n\n"
         "Automated fix candidate for a nightly operator failure, produced only after reproducing the baseline failure and validating the candidate patch.\n\n"

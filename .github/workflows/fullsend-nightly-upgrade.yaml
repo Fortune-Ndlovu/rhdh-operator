@@ -12,9 +12,6 @@ on:
       - .github/workflows/fullsend-nightly-upgrade.yaml
       - .fullsend/rhdh/**
       - .github/workflows/fullsend-upgrade-worker.yaml
-  workflow_run:
-    workflows: ["Nightly checks (Upgrade)", "Nightly checks"]
-    types: [completed]
 
 permissions: {}
 
@@ -34,8 +31,7 @@ jobs:
   discover:
     if: >-
       vars.FULLSEND_OPERATOR_UPGRADE_ENABLED == 'true' &&
-      (github.event_name == 'workflow_dispatch' ||
-       (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'failure'))
+      github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     permissions:
       actions: read
@@ -78,4 +74,8 @@ jobs:
       from_branch: ${{ matrix.from_branch }}
       to_branch: ${{ matrix.to_branch }}
       suite: ${{ matrix.suite }}
-    secrets: inherit
+    secrets:
+      FULLSEND_GCP_WIF_PROVIDER: ${{ secrets.FULLSEND_GCP_WIF_PROVIDER }}
+      FULLSEND_GCP_PROJECT_ID: ${{ secrets.FULLSEND_GCP_PROJECT_ID }}
+      FULLSEND_JIRA_TOKEN: ${{ secrets.FULLSEND_JIRA_TOKEN }}
+      FULLSEND_JIRA_EMAIL: ${{ secrets.FULLSEND_JIRA_EMAIL }}

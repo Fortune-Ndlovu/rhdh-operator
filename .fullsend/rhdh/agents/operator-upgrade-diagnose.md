@@ -53,6 +53,7 @@ one of `operator_regression`, `test_bug`, `image`, `infrastructure`, or
 `needs_human`. `summary` is a non-empty explanation, `evidence` is a non-empty
 array of strings citing the run/job logs, and `jira_status` is the exact
 `status` from the Jira evidence file. `failure_signature` is a single line
-containing a distinctive, literal excerpt from the selected job log that also
-identifies this failure in a reproduction; leave it empty if no reliable
+containing a distinctive, literal error excerpt from the failed spec's error
+message in the selected job log, never a `[FAIL]` heading or suite summary. It must also
+identify this failure in a reproduction; leave it empty if no reliable
 signature exists. Do not include secrets in output.

@@ -11,9 +11,12 @@ from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 FAKE_TOOL = r'''#!/usr/bin/env python3
-import os, sys
+import json, os, sys
 name = os.path.basename(sys.argv[0])
 args = sys.argv[1:]
+if name == "make" and any(key.startswith("FULLSEND_JIRA_") for key in os.environ):
+    print("Jira credentials reached a build/test process", file=sys.stderr)
+    sys.exit(8)
 if name == "git":
     if "rev-parse" in args:
         print("a" * 40)
@@ -34,11 +37,21 @@ elif name == "make" and ("test-e2e-upgrade" in args or "test-e2e" in args):
         sys.exit(3)
     with open(os.environ["TRACE_FILE"], "a", encoding="utf-8") as stream:
         stream.write(os.getcwd() + "\n" + os.environ["OPERATOR_MANIFEST"] + "\n" + args[0] + "\n")
+    report_arg = os.environ.get("GINKGO_TEST_ARGS", "")
+    if report_arg.startswith("--json-report="):
+        failed = (not candidate and os.environ.get("BASELINE_PASSES") != "1") or (candidate and os.environ.get("CANDIDATE_FAILS") == "1")
+        report = [{"SuiteSucceeded": not failed, "SuiteHasProgrammaticFocus": False,
+                   "SpecReports": [{"State": "failed" if failed else "passed", "LeafNodeText": "preserves existing instances during upgrade",
+                                    "ContainerHierarchyTexts": ["Operator upgrade with existing instances"],
+                                    "NumAttempts": 1, "Failure": {"Message": os.environ.get("REPORTED_ERROR", "distinctive failure message")}}]}]
+        with open(report_arg.split("=", 1)[1], "w") as stream:
+            json.dump(report, stream)
     if not candidate and os.environ.get("BASELINE_PASSES") != "1":
         print("[FAIL] Operator upgrade with existing instances")
         print("distinctive failure message")
         sys.exit(1)
     if candidate and os.environ.get("CANDIDATE_FAILS") == "1":
+        print("candidate error message\nAuthorization: Bearer sample-private-value")
         sys.exit(1)
     print("SUCCESS! -- 1 Passed | 0 Failed | 0 Pending | 0 Skipped")
 '''
@@ -60,6 +73,8 @@ class ValidationFlowTest(unittest.TestCase):
         control_scripts = control / ".fullsend/rhdh/scripts"
         control_scripts.mkdir(parents=True)
         shutil.copyfile(SCRIPT_DIR / "fullsend_upgrade_candidate.py", control_scripts / "fullsend_upgrade_candidate.py")
+        shutil.copyfile(SCRIPT_DIR / "fullsend_upgrade_failure.py", control_scripts / "fullsend_upgrade_failure.py")
+        shutil.copyfile(SCRIPT_DIR / "fullsend_upgrade_logs.py", control_scripts / "fullsend_upgrade_logs.py")
         (control / "hack").mkdir()
         calico = control / "hack/install-calico.sh"
         calico.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
@@ -74,7 +89,7 @@ class ValidationFlowTest(unittest.TestCase):
         result.write_text(json.dumps({"classification": "operator_regression",
                                       "failure_signature": "distinctive failure message"}), encoding="utf-8")
         original = self.root / "original.log"
-        original.write_text("distinctive failure message\n", encoding="utf-8")
+        original.write_text("preserves existing instances during upgrade\ndistinctive failure message\n", encoding="utf-8")
         self.env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", GITHUB_ACTIONS="true",
                         GITHUB_RUN_ID="101", GITHUB_REPOSITORY="org/repo", RUNNER_TEMP=str(self.root),
                         CONTROL_DIR=str(control), BASELINE_DIR=str(self.root / "baseline"),
@@ -119,6 +134,31 @@ class ValidationFlowTest(unittest.TestCase):
         result = self.run_validation(FAILURE_SUITE="unknown")
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse((self.root / "validated/validation.json").exists())
+
+    def test_suite_heading_is_not_a_failure_signature(self):
+        heading = "[FAIL] Operator upgrade with existing instances"
+        Path(self.env["RESULT_FILE"]).write_text(json.dumps({"classification": "operator_regression", "failure_signature": heading}))
+        Path(self.env["ORIGINAL_LOG"]).write_text(heading + "\noriginal unrelated error\n")
+        result = self.run_validation()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.root / "validated/validation.json").exists())
+
+    def test_signature_in_output_but_not_failure_message_is_rejected(self):
+        result = self.run_validation(REPORTED_ERROR="a different underlying error")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.root / "validated/validation.json").exists())
+
+    def test_validation_does_not_inherit_jira_credentials(self):
+        result = self.run_validation(FULLSEND_JIRA_TOKEN="dummy-private-value", FULLSEND_JIRA_EMAIL="user@example.com")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_failed_candidate_keeps_redacted_diagnostics(self):
+        result = self.run_validation(CANDIDATE_FAILS="1")
+        self.assertNotEqual(result.returncode, 0)
+        log = self.root / "upgrade-diagnostics/upgrade-candidate.log"
+        self.assertTrue(log.is_file())
+        self.assertIn("candidate error message", log.read_text())
+        self.assertNotIn("sample-private-value", log.read_text())
 
 
 if __name__ == "__main__":

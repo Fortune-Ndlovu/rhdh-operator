@@ -85,19 +85,67 @@ class PublicationTest(unittest.TestCase):
                     return "https://github.com/org/repo/pull/1"
                 return ""
 
+            def fake_jira(*args):
+                calls.append(("jira", "ensure"))
+                return "RHDHBUGS-123", "existing"
+
             with patch.dict(os.environ, env, clear=True), patch("fullsend_upgrade_publish.run", side_effect=fake_run), \
                  patch("fullsend_upgrade_publish.check_patch", return_value=["pkg/example.go"]), \
                  patch("fullsend_upgrade_publish.check_git_paths"), \
-                 patch("fullsend_upgrade_publish.ensure_jira_issue", return_value=("RHDHBUGS-123", "existing")), \
+                  patch("fullsend_upgrade_publish.ensure_jira_issue", side_effect=fake_jira), \
                  contextlib.redirect_stdout(io.StringIO()):
                 main()
             create = next(call for call in calls if call[:3] == ("gh", "pr", "create"))
             self.assertIn("--draft", create)
             self.assertLess(next(i for i, c in enumerate(calls) if c[:2] == ("gh", "api")),
                             next(i for i, c in enumerate(calls) if c[:2] == ("git", "push")))
+            self.assertLess(calls.index(("jira", "ensure")),
+                            next(i for i, c in enumerate(calls) if c[:2] == ("git", "push")))
             body = (artifact / "pr-body.md").read_text(encoding="utf-8")
             self.assertIn("## Which issue(s) does this PR fix or relate to", body)
             self.assertIn("https://redhat.atlassian.net/browse/RHDHBUGS-123", body)
+
+    def test_matching_remote_branch_can_resume_without_another_push(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            repo, artifact = root / "repo", root / "artifact"
+            repo.mkdir()
+            artifact.mkdir()
+            result = json.dumps({"classification": "operator_regression", "summary": "A failure",
+                                 "related_jira": [], "failure_signature": "database migration was rejected"}).encode()
+            (artifact / "candidate.patch").write_bytes(self.patch)
+            (artifact / "agent-result.json").write_bytes(result)
+            metadata = dict(self.metadata, result_sha256=hashlib.sha256(result).hexdigest())
+            (artifact / "validation.json").write_text(json.dumps(metadata))
+            env = dict(self.env, TARGET_REPO_DIR=str(repo), VERIFIED_ARTIFACT_DIR=str(artifact),
+                       EXPECTED_RESULT_SHA=metadata["result_sha256"], GITHUB_RUN_ID="99")
+            calls = []
+            def fake_run(*args, cwd=None):
+                calls.append(args)
+                if args[:3] == ("git", "rev-parse", "HEAD") or args[:2] == ("gh", "api"):
+                    return "a" * 40
+                if args[:2] == ("git", "ls-remote"):
+                    return "c" * 40 + "\trefs/heads/fullsend/upgrade-42-1-7"
+                if args[:2] == ("git", "write-tree") or "--format=%T" in args:
+                    return "d" * 40
+                if "--format=%P" in args:
+                    return "a" * 40
+                if "--format=%B" in args:
+                    return "fix: failure\n\nFullsend-Jira: RHDHBUGS-123"
+                if args[:3] == ("gh", "pr", "list"):
+                    return "0"
+                if args[:3] == ("gh", "pr", "create"):
+                    return "https://github.com/org/repo/pull/1"
+                return ""
+            with patch.dict(os.environ, env, clear=True), patch("fullsend_upgrade_publish.run", side_effect=fake_run), \
+                 patch("fullsend_upgrade_publish.check_patch", return_value=["pkg/example.go"]), \
+                 patch("fullsend_upgrade_publish.check_git_paths"), \
+                 patch("fullsend_upgrade_publish.ensure_jira_issue", return_value=("RHDHBUGS-123", "existing")) as jira, \
+                 contextlib.redirect_stdout(io.StringIO()):
+                main()
+            self.assertFalse(any(call[:2] == ("git", "push") for call in calls))
+            self.assertTrue(any(call[:3] == ("gh", "pr", "create") for call in calls))
+            self.assertEqual(jira.call_args.kwargs["existing_key"], "RHDHBUGS-123")
 
 
 if __name__ == "__main__":

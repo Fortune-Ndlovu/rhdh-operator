@@ -10,7 +10,7 @@ Usage:
 
 Notes:
   - This runs build + Kind + E2E and can take significant time.
-  - Requires docker/podman, kind, kubectl, yq, skopeo, go, python3.
+  - Requires Docker, kind, kubectl, yq, skopeo, go, python3.
 EOF
 }
 
@@ -20,9 +20,9 @@ JOB_ID=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --workspace)
-      WORKSPACE="$2"; shift 2 ;;
+      WORKSPACE="${2:?Missing --workspace value}"; shift 2 ;;
     --job-id)
-      JOB_ID="$2"; shift 2 ;;
+      JOB_ID="${2:?Missing --job-id value}"; shift 2 ;;
     -h|--help)
       usage; exit 0 ;;
     *)
@@ -33,9 +33,12 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ -z "$WORKSPACE" || -z "$JOB_ID" ]]; then
+  echo 'Set --workspace and --job-id again when resuming in a new terminal.' >&2
   usage
   exit 1
 fi
+[[ "$JOB_ID" =~ ^[1-9][0-9]*$ ]] || { echo 'Invalid job ID' >&2; exit 1; }
+WORKSPACE="$(realpath "$WORKSPACE")"
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 CONTEXT="$WORKSPACE/candidate-contexts/job-$JOB_ID.json"
@@ -58,26 +61,29 @@ SUITE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["suite"
 REPOSITORY="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["repository"])' "$CONTEXT")"
 
 REPOS_DIR="$WORKSPACE/repos"
-BASELINE_DIR="$REPOS_DIR/baseline-$JOB_ID"
-CANDIDATE_DIR="$REPOS_DIR/candidate-$JOB_ID"
 VALIDATED_DIR="$WORKSPACE/validated/job-$JOB_ID"
+[[ ! -e "$VALIDATED_DIR/validation.json" ]] || { echo 'This candidate already has validation evidence; use a new workspace for a new attempt.' >&2; exit 1; }
 
 mkdir -p "$REPOS_DIR" "$WORKSPACE/tmp" "$VALIDATED_DIR"
+VALIDATION_WORK="$(mktemp -d "$REPOS_DIR/validation-$JOB_ID.XXXXXX")"
+BASELINE_DIR="$VALIDATION_WORK/baseline"
+CANDIDATE_DIR="$VALIDATION_WORK/candidate"
+mkdir "$VALIDATION_WORK/runner"
 
 echo "Preparing baseline/candidate checkouts at target SHA $TARGET_SHA"
-git -C "$REPO_ROOT" fetch --quiet --all --tags
-if [[ ! -d "$BASELINE_DIR" ]]; then
-  git -C "$REPO_ROOT" worktree add --detach "$BASELINE_DIR" "$TARGET_SHA"
+[[ "$TARGET_SHA" =~ ^[0-9a-f]{40}$ && "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+[[ "$REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || exit 1
+if ! git -C "$REPO_ROOT" cat-file -e "${TARGET_SHA}^{commit}" 2>/dev/null; then
+  git -C "$REPO_ROOT" fetch --quiet "https://github.com/${REPOSITORY}.git" "$TARGET_SHA"
 fi
-if [[ ! -d "$CANDIDATE_DIR" ]]; then
-  git -C "$REPO_ROOT" worktree add --detach "$CANDIDATE_DIR" "$TARGET_SHA"
-fi
+git -C "$REPO_ROOT" -c core.hooksPath=/dev/null worktree add --detach "$BASELINE_DIR" "$TARGET_SHA"
+git -C "$REPO_ROOT" -c core.hooksPath=/dev/null worktree add --detach "$CANDIDATE_DIR" "$TARGET_SHA"
 
 echo "Running full validation script"
 GITHUB_ACTIONS=true \
 GITHUB_RUN_ID="$((900000000 + JOB_ID))" \
 GITHUB_REPOSITORY="$REPOSITORY" \
-RUNNER_TEMP="$WORKSPACE/tmp" \
+RUNNER_TEMP="$VALIDATION_WORK/runner" \
 CONTROL_DIR="$REPO_ROOT" \
 BASELINE_DIR="$BASELINE_DIR" \
 CANDIDATE_DIR="$CANDIDATE_DIR" \

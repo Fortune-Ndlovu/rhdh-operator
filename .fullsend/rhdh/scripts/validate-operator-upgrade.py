@@ -6,6 +6,8 @@ import re
 import sys
 from pathlib import Path
 
+from fullsend_upgrade_failure import validate_signature
+
 
 def validate(result):
     if not isinstance(result, dict) or set(result) != {
@@ -29,6 +31,8 @@ def validate(result):
         raise ValueError("invalid failure signature")
     if result["classification"] in {"operator_regression", "test_bug"} and len(signature.strip()) < 12:
         raise ValueError("fixable classification needs a distinctive failure signature")
+    if signature:
+        validate_signature(signature)
     if not isinstance(result["summary"], str) or not 1 <= len(result["summary"].strip()) <= 4096:
         raise ValueError("invalid summary")
     evidence = result["evidence"]

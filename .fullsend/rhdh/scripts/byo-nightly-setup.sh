@@ -25,15 +25,15 @@ RUN_LIMIT="40"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --repo)
-      REPO="$2"; shift 2 ;;
+      REPO="${2:?Missing --repo value}"; shift 2 ;;
     --run-id)
-      RUN_ID="$2"; shift 2 ;;
+      RUN_ID="${2:?Missing --run-id value}"; shift 2 ;;
     --workspace)
-      WORKSPACE="$2"; shift 2 ;;
+      WORKSPACE="${2:?Missing --workspace value}"; shift 2 ;;
     --default-branch)
-      DEFAULT_BRANCH="$2"; shift 2 ;;
+      DEFAULT_BRANCH="${2:?Missing --default-branch value}"; shift 2 ;;
     --run-limit)
-      RUN_LIMIT="$2"; shift 2 ;;
+      RUN_LIMIT="${2:?Missing --run-limit value}"; shift 2 ;;
     -h|--help)
       usage; exit 0 ;;
     *)
@@ -42,6 +42,13 @@ while [[ $# -gt 0 ]]; do
       exit 1 ;;
   esac
 done
+
+# Never overwrite prior contexts, agent outputs, or validation evidence.
+if [[ -n "$WORKSPACE" && -e "$WORKSPACE" ]] &&
+   [[ ! -d "$WORKSPACE" || -n "$(find "$WORKSPACE" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
+  echo 'Workspace is not empty. Resume it without rerunning setup, or choose a fresh --workspace.' >&2
+  exit 1
+fi
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 latest_failed_runs() {
@@ -112,7 +119,14 @@ if [[ -z "$WORKSPACE" ]]; then
   WORKSPACE="/tmp/opencode/rhdh-operator-byo-nightly-${RUN_ID}"
 fi
 
+if [[ -e "$WORKSPACE" ]] &&
+   [[ ! -d "$WORKSPACE" || -n "$(find "$WORKSPACE" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
+  echo 'Workspace is not empty. Resume it without rerunning setup, or choose a fresh --workspace.' >&2
+  exit 1
+fi
+umask 077
 mkdir -p "$WORKSPACE"/{input,logs,candidate-contexts,agent-output,tmp,validated}
+WORKSPACE="$(realpath "$WORKSPACE")"
 
 EVENT_PATH="$WORKSPACE/input/event.json"
 OUTPUT_PATH="$WORKSPACE/input/discovery.out"
@@ -132,6 +146,7 @@ printf '%s\n' "${MATRIX_LINE#matrix=}" > "$MATRIX_PATH"
 python3 - "$MATRIX_PATH" "$WORKSPACE" "$REPO" <<'PY'
 import json
 import pathlib
+import shlex
 import subprocess
 import sys
 
@@ -141,8 +156,7 @@ repo = sys.argv[3]
 matrix = json.loads(matrix_path.read_text(encoding="utf-8"))
 include = matrix.get("include", [])
 if not include:
-    print("No eligible failed E2E jobs were found in this run.")
-    sys.exit(0)
+    sys.exit("No eligible failed E2E jobs were found in this run.")
 
 for item in include:
     run_id = item["run_id"]
@@ -197,9 +211,17 @@ for item in include:
     )
 
 print(f"Prepared {len(include)} candidate context(s).")
+resume = "WORKSPACE=" + shlex.quote(str(workspace)) + "\n"
+if len(include) == 1:
+    resume += f"JOB_ID={include[0]['job_id']}\n"
+else:
+    resume += "unset JOB_ID\n# Select a job from candidate-contexts before continuing.\n"
+(workspace / "resume.env").write_text(resume, encoding="utf-8")
 PY
 
-python3 "$REPO_ROOT/.fullsend/rhdh/scripts/fullsend_upgrade_jira.py" search "$WORKSPACE/input/upgrade-jira-evidence.json"
+env -u FULLSEND_JIRA_TOKEN -u FULLSEND_JIRA_EMAIL \
+  GITHUB_REPOSITORY="$REPO" \
+  python3 "$REPO_ROOT/.fullsend/rhdh/scripts/fullsend_upgrade_jira.py" search "$WORKSPACE/input/upgrade-jira-evidence.json"
 
 while IFS= read -r context_file; do
   job_id="$(basename "$context_file" .json | sed 's/^job-//')"
@@ -210,7 +232,7 @@ done < <(find "$WORKSPACE/candidate-contexts" -name 'job-*.json' | sort)
 DEFAULT_EMAIL="$(git config --get user.email || true)"
 cat > "$WORKSPACE/input/jira.env.template" <<EOF
 # Copy this file to jira.env and fill values before running ensure-jira.
-# Use the same token you use for Atlassian MCP.
+# Supply these only to the Jira verification command, never to an agent.
 FULLSEND_JIRA_EMAIL=${DEFAULT_EMAIL}
 FULLSEND_JIRA_TOKEN=
 EOF
@@ -219,6 +241,7 @@ cat > "$WORKSPACE/NEXT_STEPS.md" <<'EOF'
 # BYO-agent next steps
 
 1. Pick one context in `candidate-contexts/job-<job_id>.json`.
+   In a new terminal, restore non-secret variables with `source <workspace>/resume.env`.
 2. Read the matching log in `logs/job-<job_id>.log`.
 3. Have your own agent produce:
    - `agent-output/job-<job_id>/candidate.patch`
@@ -226,7 +249,7 @@ cat > "$WORKSPACE/NEXT_STEPS.md" <<'EOF'
 4. Run:
 
 ```bash
-.fullsend/rhdh/scripts/byo-nightly-verify.sh --workspace <workspace> --job-id <job_id>
+.fullsend/rhdh/scripts/byo-nightly-verify.sh --workspace <workspace> --job-id <job_id> --skip-jira
 ```
 
 5. If verify passes, run real Kind validation:
@@ -239,3 +262,4 @@ EOF
 echo
 echo "Workspace ready: $WORKSPACE"
 echo "Read: $WORKSPACE/NEXT_STEPS.md"
+echo "After opening a new terminal: source $(printf '%q' "$WORKSPACE/resume.env")"

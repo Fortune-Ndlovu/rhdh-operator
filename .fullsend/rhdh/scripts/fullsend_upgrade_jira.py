@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import urllib.error
 import urllib.request
 
@@ -118,39 +119,79 @@ def public_candidates(opener=urllib.request.urlopen, context=None):
         return []
 
 
-def _first_existing_issue(token, email, marker, context, opener=urllib.request.urlopen):
-    queries = [
-        (
-            "project in (RHDHBUGS, RHIDP) "
-            "AND statusCategory != Done "
-            f'AND text ~ "{marker}" ORDER BY updated DESC'
-        )
+def _context_lines(context):
+    source, target = context["from_branch"], context["to_branch"]
+    upgrade = context["suite"] == "upgrade"
+    return [
+        f"Repository: {context['repository']}",
+        "Workflow: Nightly checks" + (" (Upgrade)" if upgrade else ""),
+        f"Job: E2E Upgrade: {source} => {target}" if upgrade else f"Job: Nightly Tests on {target}",
+        f"Step: Run E2E tests (RHDH Operator Upgrade path: {source} => {target})" if upgrade else "Step: Run E2E tests",
+        f"Branch pair: {source} => {target}",
+        f"Failure signature: {context['failure_signature']}",
     ]
+
+
+def _description_lines(value):
+    if isinstance(value, str):
+        return value.splitlines()
+    if not isinstance(value, dict):
+        return []
+    if value.get("type") == "paragraph":
+        return ["".join(item.get("text", "") for item in value.get("content", []) if isinstance(item, dict))]
+    return [line for item in value.get("content", []) for line in _description_lines(item)]
+
+
+def _fingerprint_label(marker):
+    return "fullsend-fingerprint-" + marker.split("=", 1)[1]
+
+
+def _first_existing_issue(token, email, marker, context, opener=urllib.request.urlopen):
+    prefix = "project in (RHDHBUGS, RHIDP) AND statusCategory != Done "
+    queries = [prefix + f'AND labels = "{_fingerprint_label(marker)}"',
+               prefix + f'AND text ~ "{marker}"']
     signature = _query_text(context.get("failure_signature", ""))
     if signature:
         branch_pair = _query_text(f"{context.get('from_branch', '')} => {context.get('to_branch', '')}")
         queries.append(
-            "project in (RHDHBUGS, RHIDP) "
-            "AND statusCategory != Done "
+            prefix +
             f'AND text ~ "{_query_text(context.get("suite", ""))}" '
             f'AND text ~ "{branch_pair}" '
             f'AND text ~ "{signature}" ORDER BY updated DESC'
         )
 
+    required = set(_context_lines(context))
     for jql in queries:
-        body = _request(
-            SEARCH_URL,
-            {"jql": jql, "maxResults": 1, "fields": ["summary"]},
-            _auth_headers(token, email),
-            "POST",
-            opener,
-        )
-        issues = body.get("issues")
-        if not isinstance(issues, list) or not issues:
-            continue
-        key = issues[0].get("key")
-        if isinstance(key, str) and KEY.fullmatch(key):
-            return key
+        matches, candidates, page_token, seen_tokens = set(), False, None, set()
+        for _ in range(10):
+            payload = {"jql": jql, "maxResults": 50, "fields": ["summary", "description", "labels"]}
+            if page_token:
+                payload["nextPageToken"] = page_token
+            body = _request(SEARCH_URL, payload, _auth_headers(token, email), "POST", opener)
+            issues = body.get("issues")
+            if not isinstance(issues, list):
+                raise ValueError("invalid Jira candidate response")
+            candidates = candidates or bool(issues)
+            for issue in issues:
+                fields = issue.get("fields", {})
+                key = issue.get("key", "")
+                lines = set(_description_lines(fields.get("description")))
+                if isinstance(key, str) and KEY.fullmatch(key) and required.issubset(lines):
+                    matches.add(key)
+            page_token = body.get("nextPageToken")
+            if not page_token:
+                if body.get("isLast") is False or len(issues) >= 50:
+                    raise ValueError("incomplete Jira candidate response")
+                break
+            if page_token in seen_tokens:
+                raise ValueError("repeated Jira page token")
+            seen_tokens.add(page_token)
+        else:
+            raise ValueError("too many Jira candidates; human review required")
+        if len(matches) == 1:
+            return matches.pop()
+        if matches or candidates:
+            raise ValueError("Jira candidates need human verification")
     return None
 
 
@@ -197,12 +238,9 @@ def _create_bug(token, email, context, marker, opener=urllib.request.urlopen):
     summary = f"{suite_label} failure: {context['from_branch']} => {context['to_branch']}"
     run_url = context.get("run_url", "")
     job_url = context.get("job_url", "")
-    signature = context.get("failure_signature", "")
     description = _adf_description([
         "Automated Fullsend pilot report for nightly operator failure.",
-        f"Workflow: {suite_label}",
-        f"Branch pair: {context['from_branch']} => {context['to_branch']}",
-        f"Failure signature: {signature}",
+        *_context_lines(context),
         f"Failed run: {run_url}",
         f"Failed job: {job_url}",
         marker,
@@ -212,7 +250,7 @@ def _create_bug(token, email, context, marker, opener=urllib.request.urlopen):
         "issuetype": {"name": "Bug"},
         "summary": summary[:255],
         "description": description,
-        "labels": ["fullsend-nightly-upgrade"],
+        "labels": ["fullsend-nightly-upgrade", _fingerprint_label(marker)],
     }
     version_id = _choose_affects_version(token, email, context, opener)
     if version_id:
@@ -235,13 +273,32 @@ def ensure_issue(token, email, context, opener=urllib.request.urlopen):
         return {"status": "unavailable", "reason": "Jira credentials not configured"}
     try:
         marker = _fingerprint(context)
-        key = _first_existing_issue(token, email, marker, context, opener)
+        key = context.get("existing_issue_key")
         if key:
-            return {"status": "existing", "issue_key": key, "marker": marker}
-        key = _create_bug(token, email, context, marker, opener)
-        return {"status": "created", "issue_key": key, "marker": marker}
+            if not isinstance(key, str) or not KEY.fullmatch(key):
+                raise ValueError("invalid existing issue association")
+            issue = _request(f"{ISSUE_URL}/{key}?fields=description,status", headers=_auth_headers(token, email),
+                             method="GET", opener=opener)
+            fields = issue.get("fields", {})
+            if (not set(_context_lines(context)).issubset(set(_description_lines(fields.get("description"))))
+                    or fields.get("status", {}).get("statusCategory", {}).get("key") not in {"new", "indeterminate"}):
+                raise ValueError("existing issue no longer matches an open failure")
+        else:
+            key = _first_existing_issue(token, email, marker, context, opener)
+        status = "existing" if key else "created"
+        if not key:
+            key = _create_bug(token, email, context, marker, opener)
+        # Even an authenticated match must be public before its identity leaves
+        # the trusted runner. Do not disclose response URLs or private keys.
+        public = _request(f"{ISSUE_URL}/{key}?fields=key", headers={"Accept": "application/json"},
+                          method="GET", opener=opener)
+        if public.get("key") != key:
+            raise ValueError("issue is not anonymously visible")
+        return {"status": status, "issue_key": key, "marker": marker}
     except (OSError, ValueError, KeyError, TypeError, urllib.error.HTTPError, urllib.error.URLError) as exc:
-        return {"status": "unavailable", "reason": f"Jira ensure failed: {exc}"}
+        if isinstance(exc, urllib.error.HTTPError):
+            exc.close()
+        return {"status": "unavailable", "reason": "Jira lookup, matching, creation or public visibility check failed; maintainer review required"}
 
 
 def _load_context_from_env():
@@ -273,6 +330,7 @@ def _ensure_command(context_path, output_path):
     with open(output_path, "w", encoding="utf-8") as stream:
         json.dump(result, stream)
     os.chmod(output_path, 0o600)
+    return 0 if result.get("status") in {"existing", "created"} else 1
 
 
 if __name__ == "__main__":
@@ -286,4 +344,4 @@ if __name__ == "__main__":
     else:
         if not args.context:
             raise ValueError("ensure requires --context")
-        _ensure_command(args.context, args.output_path)
+        sys.exit(_ensure_command(args.context, args.output_path))

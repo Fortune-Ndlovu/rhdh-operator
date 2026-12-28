@@ -2,6 +2,15 @@
 # Run only on the isolated, read-only GitHub Actions validation runner.
 set -euo pipefail
 
+# BYO callers may have exported host credentials. None are needed to build
+# or run the isolated candidate. Keep them out of every child process.
+while IFS= read -r name; do
+  case "$name" in
+    FULLSEND_JIRA_*|FULLSEND_GCP_*|FULLSEND_GITHUB_*|GH_TOKEN|GITHUB_TOKEN|GH_ENTERPRISE_TOKEN|GITHUB_ENTERPRISE_TOKEN|PUSH_TOKEN|REVIEW_TOKEN|GOOGLE_APPLICATION_CREDENTIALS|GCP_OIDC_TOKEN_FILE|ACTIONS_ID_TOKEN_REQUEST_TOKEN|ACTIONS_ID_TOKEN_REQUEST_URL)
+      unset "$name" ;;
+  esac
+done < <(compgen -e)
+
 : "${GITHUB_ACTIONS:?}" "${GITHUB_RUN_ID:?}" "${GITHUB_REPOSITORY:?}"
 : "${RUNNER_TEMP:?}" "${CONTROL_DIR:?}" "${BASELINE_DIR:?}" "${CANDIDATE_DIR:?}"
 : "${CANDIDATE_PATCH:?}" "${RESULT_FILE:?}" "${ORIGINAL_LOG:?}" "${VALIDATED_DIR:?}"
@@ -16,9 +25,17 @@ export KUBECONFIG="${RUNNER_TEMP}/fullsend-upgrade.kubeconfig"
 cluster="fullsend-upgrade-${GITHUB_RUN_ID}-${UPGRADE_JOB_ID}"
 created=false
 cleanup() {
+  local status=$?
   if [[ "${created}" == true ]]; then
     kind delete cluster --name "${cluster}" || echo 'Could not delete validation cluster' >&2
   fi
+  if ! python3 "${CONTROL_DIR}/.fullsend/rhdh/scripts/fullsend_upgrade_logs.py" \
+    "${RUNNER_TEMP}" "${RUNNER_TEMP}/upgrade-diagnostics"; then
+    echo 'Could not retain redacted validation diagnostics' >&2
+    status=1
+  fi
+  echo "Validation diagnostics: ${RUNNER_TEMP}/upgrade-diagnostics"
+  exit "$status"
 }
 trap cleanup EXIT
 
@@ -28,6 +45,7 @@ candidate_sha=$(git -C "${CANDIDATE_DIR}" rev-parse HEAD)
 patch_sha=$(sha256sum "${CANDIDATE_PATCH}" | cut -d' ' -f1)
 result_sha=$(sha256sum "${RESULT_FILE}" | cut -d' ' -f1)
 signature=$(python3 -c 'import json,sys; x=json.load(open(sys.argv[1])); print(x["failure_signature"])' "${RESULT_FILE}")
+python3 "${CONTROL_DIR}/.fullsend/rhdh/scripts/fullsend_upgrade_failure.py" "${RESULT_FILE}"
 [[ ${#signature} -ge 12 && ${#signature} -le 300 && "${signature}" != *$'\n'* ]]
 grep -Fq -- "${signature}" "${ORIGINAL_LOG}" || { echo 'Original log does not contain the failure signature'; exit 1; }
 
@@ -83,7 +101,7 @@ start_cluster() {
 }
 
 run_test() {
-  local test_dir="$1" manifest_dir="$2" image="$3"
+  local test_dir="$1" manifest_dir="$2" image="$3" report="$4"
   local target=test-e2e-upgrade
   local -a suite_env=()
   if [[ "${FAILURE_SUITE}" == nightly_e2e ]]; then
@@ -101,6 +119,7 @@ run_test() {
     CONTAINER_ENGINE=docker BACKSTAGE_OPERATOR_TESTS_PLATFORM=kind \
     BACKSTAGE_OPERATOR_TESTS_KIND_CLUSTER="${cluster}" PROFILE=rhdh \
     "${suite_env[@]}" \
+    "GINKGO_TEST_ARGS=--json-report=${report}" \
     OPERATOR_MANIFEST="${manifest_dir}/dist/rhdh/install.yaml" IMG="${image}" \
     make "${target}")
 }
@@ -112,13 +131,15 @@ candidate_image="localhost/rhdh-operator:fullsend-candidate-${GITHUB_RUN_ID}-${U
 start_cluster
 kind load docker-image --name "${cluster}" "${baseline_image}"
 set +e
-run_test "${BASELINE_DIR}" "${BASELINE_DIR}" "${baseline_image}" >"${RUNNER_TEMP}/upgrade-baseline.log" 2>&1
+run_test "${BASELINE_DIR}" "${BASELINE_DIR}" "${baseline_image}" "${RUNNER_TEMP}/upgrade-baseline.json" >"${RUNNER_TEMP}/upgrade-baseline.log" 2>&1
 baseline_status=$?
 set -e
 expected_failure='[FAIL]'
 if [[ "${FAILURE_SUITE}" == upgrade ]]; then
   expected_failure='[FAIL] Operator upgrade with existing instances'
 fi
+python3 "${CONTROL_DIR}/.fullsend/rhdh/scripts/fullsend_upgrade_failure.py" "${RESULT_FILE}" \
+  --baseline "${RUNNER_TEMP}/upgrade-baseline.json" --original-log "${ORIGINAL_LOG}"
 if [[ "${baseline_status}" -eq 0 ]] || \
    ! grep -Fq "${expected_failure}" "${RUNNER_TEMP}/upgrade-baseline.log" || \
    ! grep -Fq -- "${signature}" "${RUNNER_TEMP}/upgrade-baseline.log"; then
@@ -136,11 +157,14 @@ git -C "${CANDIDATE_DIR}" apply -- "${CANDIDATE_PATCH}"
 start_cluster
 kind load docker-image --name "${cluster}" "${candidate_image}"
 # Use the unchanged baseline test checkout, not candidate-controlled test code.
-run_test "${BASELINE_DIR}" "${CANDIDATE_DIR}" "${candidate_image}" >"${RUNNER_TEMP}/upgrade-candidate.log" 2>&1
+run_test "${BASELINE_DIR}" "${CANDIDATE_DIR}" "${candidate_image}" "${RUNNER_TEMP}/upgrade-candidate.json" >"${RUNNER_TEMP}/upgrade-candidate.log" 2>&1
 if ! grep -Eq 'SUCCESS! -- [1-9][0-9]* Passed \| 0 Failed \| 0 Pending' "${RUNNER_TEMP}/upgrade-candidate.log"; then
   echo 'Candidate did not produce an executed, passing E2E spec; hand off without a PR.'
   exit 1
 fi
+python3 "${CONTROL_DIR}/.fullsend/rhdh/scripts/fullsend_upgrade_failure.py" "${RESULT_FILE}" \
+  --baseline "${RUNNER_TEMP}/upgrade-baseline.json" --original-log "${ORIGINAL_LOG}" \
+  --candidate "${RUNNER_TEMP}/upgrade-candidate.json"
 [[ "$(sha256sum "${CANDIDATE_PATCH}" | cut -d' ' -f1)" == "${patch_sha}" ]]
 [[ "$(sha256sum "${RESULT_FILE}" | cut -d' ' -f1)" == "${result_sha}" ]]
 mkdir -p "${VALIDATED_DIR}"
