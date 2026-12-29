@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["classification", "summary", "evidence", "failure_signature"],
+  "properties": {
+    "classification": {
+      "enum": ["operator_regression", "test_bug", "image", "infrastructure", "needs_human"]
+    },
+    "summary": {"type": "string", "pattern": "\\S", "maxLength": 4096},
+    "evidence": {
+      "type": "array", "minItems": 1, "maxItems": 20,
+      "items": {"type": "string", "pattern": "\\S", "maxLength": 2048}
+    },
+    "failure_signature": {"type": "string", "maxLength": 300, "pattern": "^[^\\u0000-\\u001f]*$"}
+  },
+  "if": {"properties": {"classification": {"enum": ["operator_regression", "test_bug"]}}},
+  "then": {"properties": {"failure_signature": {"minLength": 12, "pattern": "\\S.{10,}\\S"}}}
+}

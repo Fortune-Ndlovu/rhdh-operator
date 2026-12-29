@@ -8,7 +8,6 @@ privilege_levels:
 slug: fullsend-ai-triage
 timeout_minutes: 60
 input_source: external
-post_script: rhdh/scripts/record-validated-output.py
 
 host_files:
   - src: ${GOOGLE_APPLICATION_CREDENTIALS}
@@ -18,8 +17,10 @@ host_files:
     optional: true
 
 validation_loop:
-  script: rhdh/scripts/validate-operator-upgrade.py
-  max_iterations: 2
+  script: https://raw.githubusercontent.com/fullsend-ai/agents/ea29de9bb8b1729b04c0597b48a5c7aae62deb71/scripts/validate-output-schema.sh#sha256=3e874a4553a24e99577da0cb6c0910ef80622fb85d53e03b057f6a6c0c4f8704
+  schema: rhdh/schemas/operator-upgrade-result.schema.json
+  # One attempt gives the workflow one unambiguous output directory.
+  max_iterations: 1
 
 env:
   sandbox:

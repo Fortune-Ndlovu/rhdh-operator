@@ -30,8 +30,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Test discovery and diagnosis contracts
-        run: python3 -m unittest discover -s .fullsend/rhdh/scripts -p 'test_fullsend_upgrade_*.py' -v
+      - name: Test operator checks and workflow contracts
+        run: |
+          python3 -m pip install jsonschema==4.26.0
+          python3 -m unittest discover -s .fullsend/rhdh/tests -v
 
   discover:
     if: >-
@@ -47,17 +49,55 @@ jobs:
       has_candidates: ${{ steps.discover.outputs.has_candidates }}
       matrix: ${{ steps.discover.outputs.matrix }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.repository.default_branch }}
-          persist-credentials: false
       - name: Find failed upgrade test jobs
         id: discover
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
-          GH_TOKEN: ${{ github.token }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           FAILED_RUN_ID: ${{ inputs.failed_run_id }}
-        run: python3 .fullsend/rhdh/scripts/fullsend_upgrade_discovery.py
+        with:
+          script: |
+            const repo = context.payload.repository;
+            let run = context.payload.workflow_run;
+            if (context.eventName === 'workflow_dispatch') {
+              if (!/^[1-9][0-9]*$/.test(process.env.FAILED_RUN_ID)) throw new Error('Invalid replay run ID');
+              run = (await github.rest.actions.getWorkflowRun({
+                ...context.repo, run_id: process.env.FAILED_RUN_ID,
+              })).data;
+              if (String(run.id) !== process.env.FAILED_RUN_ID) throw new Error('Replay run identity mismatch');
+            } else if (context.eventName !== 'workflow_run' || context.payload.action !== 'completed') {
+              throw new Error('Not a nightly completion event');
+            }
+            const upgrade = run?.path === '.github/workflows/nightly-upgrade-test.yaml';
+            if ((!upgrade && run?.path !== '.github/workflows/nightly.yaml') ||
+                run.status !== 'completed' || run.conclusion !== 'failure' ||
+                run.repository?.full_name !== repo.full_name || run.head_repository?.full_name !== repo.full_name ||
+                run.head_branch !== repo.default_branch || !['schedule', 'workflow_dispatch'].includes(run.event) ||
+                !Number.isSafeInteger(run.id) || run.id < 1 || !Number.isSafeInteger(run.run_attempt) || run.run_attempt < 1) {
+              throw new Error('Not a trusted failed nightly run');
+            }
+            const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, {
+              ...context.repo, run_id: run.id, attempt_number: run.run_attempt, per_page: 100,
+            });
+            const selected = [], seen = new Set();
+            for (const job of jobs.filter(j => j.conclusion === 'failure')) {
+              const match = (upgrade ? /^E2E Upgrade: (release-\d+\.\d+|main) => (release-\d+\.\d+|main)$/ :
+                /^Nightly Tests on (release-\d+\.\d+|main)$/).exec(job.name);
+              if (!match || !Number.isSafeInteger(job.id) || job.id < 1 || seen.has(job.id) || !Array.isArray(job.steps)) {
+                throw new Error('Unrecognised failed job; human triage required');
+              }
+              seen.add(job.id);
+              const from = match[1], to = upgrade ? match[2] : from;
+              const step = upgrade ? `Run E2E tests (RHDH Operator Upgrade path: ${from} => ${to})` : 'Run E2E tests';
+              if (!job.steps.some(s => s.name === step && s.conclusion === 'failure')) {
+                core.notice('Job failed outside the supported E2E step; human triage required');
+                continue;
+              }
+              selected.push({run_id: run.id, attempt: run.run_attempt, job_id: job.id,
+                from_branch: from, to_branch: to, suite: upgrade ? 'upgrade' : 'nightly_e2e'});
+            }
+            core.setOutput('has_candidates', selected.length > 0 ? 'true' : 'false');
+            core.setOutput('matrix', JSON.stringify({include: selected}));
+            await core.summary.addRaw(`Eligible failed E2E jobs: ${selected.length}. Other failures need human triage.`).write();
 
   upgrade:
     needs: discover

@@ -103,24 +103,27 @@ jobs:
         if: steps.preflight.outputs.supported == 'true'
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/candidate"
-          # The trusted Fullsend post-script records which iteration passed.
-          # Extraction fails closed if that record is absent or invalid.
-          set +e
-          python3 .fullsend/rhdh/scripts/fullsend_upgrade_candidate.py extract --repo target-repo --artifact output \
-            --patch "$RUNNER_TEMP/candidate/candidate.patch" --result "$RUNNER_TEMP/candidate/agent-result.json"
-          status=$?
-          set -e
-          if [[ "$status" -eq 2 ]]; then
+          # The harness allows one attempt. Never choose a latest/fallback iteration.
+          shopt -s nullglob
+          outputs=(output/*/iteration-*/output)
+          [[ ${#outputs[@]} -eq 1 && "${outputs[0]}" == output/*/iteration-1/output ]]
+          output="${outputs[0]}"
+          for path in "$(dirname "$(dirname "$output")")" "$(dirname "$output")" "$output" "$output/agent-result.json"; do
+            [[ -e "$path" && ! -L "$path" ]]
+          done
+          if [[ "$(jq -r .classification "$output/agent-result.json")" != operator_regression ]]; then
             echo 'eligible=false' >> "$GITHUB_OUTPUT"
             echo 'No eligible fix; human triage required.' >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          [[ "$status" -eq 0 ]]
+          [[ -f "$output/candidate.patch" && ! -L "$output/candidate.patch" ]]
+          python3 .fullsend/rhdh/scripts/fullsend_upgrade_failure.py --repo target-repo --patch "$output/candidate.patch"
+          mkdir -p "$RUNNER_TEMP/candidate"
           # Never publish a patch or result altered by the output secret scanner.
-          for file in "$RUNNER_TEMP/candidate/candidate.patch" "$RUNNER_TEMP/candidate/agent-result.json"; do
-            fullsend scan output < "$file" > "$RUNNER_TEMP/scanned-output"
-            cmp -s "$file" "$RUNNER_TEMP/scanned-output" || { echo 'Candidate output failed secret scanning'; exit 1; }
+          for name in candidate.patch agent-result.json; do
+            fullsend scan output < "$output/$name" > "$RUNNER_TEMP/scanned-output"
+            cmp -s "$output/$name" "$RUNNER_TEMP/scanned-output" || { echo 'Candidate output failed secret scanning'; exit 1; }
+            cp "$output/$name" "$RUNNER_TEMP/candidate/$name"
           done
           {
             echo 'eligible=true'
@@ -208,14 +211,6 @@ jobs:
           [[ "$(sha256sum "$CANDIDATE_PATCH" | cut -d' ' -f1)" == "$EXPECTED_PATCH_SHA" ]]
           [[ "$(sha256sum "$RESULT_FILE" | cut -d' ' -f1)" == "$EXPECTED_RESULT_SHA" ]]
           bash .fullsend/rhdh/scripts/fullsend_upgrade_validate.sh
-      - name: Retain redacted validation diagnostics
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: upgrade-diagnostics-${{ inputs.job_id }}
-          path: ${{ runner.temp }}/upgrade-diagnostics/
-          if-no-files-found: ignore
-          retention-days: 2
       - name: Stage validated candidate
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -260,4 +255,38 @@ jobs:
           EXPECTED_SOURCE_SHA: ${{ needs.diagnose.outputs.source_sha }}
           EXPECTED_PATCH_SHA: ${{ needs.diagnose.outputs.patch_sha }}
           EXPECTED_RESULT_SHA: ${{ needs.diagnose.outputs.result_sha }}
-        run: python3 .fullsend/rhdh/scripts/fullsend_upgrade_publish.py
+        run: |
+          set -euo pipefail
+          [[ "$UPGRADE_TO_BRANCH" == "$DEFAULT_BRANCH" ]]
+          cd "$TARGET_REPO_DIR"
+          [[ "$(git rev-parse HEAD)" == "$EXPECTED_TARGET_SHA" ]]
+          [[ "$(sha256sum "$VERIFIED_ARTIFACT_DIR/candidate.patch" | cut -d' ' -f1)" == "$EXPECTED_PATCH_SHA" ]]
+          [[ "$(sha256sum "$VERIFIED_ARTIFACT_DIR/agent-result.json" | cut -d' ' -f1)" == "$EXPECTED_RESULT_SHA" ]]
+          python3 ../.fullsend/rhdh/scripts/fullsend_upgrade_failure.py --repo . --patch "$VERIFIED_ARTIFACT_DIR/candidate.patch"
+          branch="fullsend/upgrade-${UPGRADE_RUN_ID}-${UPGRADE_RUN_ATTEMPT}-${UPGRADE_JOB_ID}"
+          # Existing branches/PRs are left untouched, including after a partial publication.
+          remote_branch=$(git ls-remote --heads origin "refs/heads/$branch")
+          [[ -z "$remote_branch" ]]
+          [[ "$(gh pr list --repo "$GITHUB_REPOSITORY" --state all --head "$branch" --json number --jq length)" == 0 ]]
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/branches/$DEFAULT_BRANCH" --jq .commit.sha)" == "$EXPECTED_TARGET_SHA" ]]
+          git switch -c "$branch"
+          git apply --index -- "$VERIFIED_ARTIFACT_DIR/candidate.patch"
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m 'fix: address nightly operator failure'
+          gh auth setup-git
+          git push origin "HEAD:refs/heads/$branch"
+          # A moving base leaves the branch for human review, without opening a PR.
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/branches/$DEFAULT_BRANCH" --jq .commit.sha)" == "$EXPECTED_TARGET_SHA" ]]
+          cat > "$RUNNER_TEMP/pr-body.md" <<EOF
+          ## Description
+          Automated operator fix candidate. Human review and merge are required.
+
+          Failed nightly job: https://github.com/$GITHUB_REPOSITORY/actions/runs/$UPGRADE_RUN_ID/job/$UPGRADE_JOB_ID
+          Validation: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
+
+          The unchanged baseline reproduced the same failure; the candidate passed the same full suite ($FAILURE_SUITE).
+          Source / target revisions: $EXPECTED_SOURCE_SHA / $EXPECTED_TARGET_SHA.
+          Branch heads were resolved after the nightly; image tags may have moved.
+          EOF
+          gh pr create --repo "$GITHUB_REPOSITORY" --head "$branch" --base "$DEFAULT_BRANCH" \
+            --draft --title 'fix: address nightly operator failure' --body-file "$RUNNER_TEMP/pr-body.md"

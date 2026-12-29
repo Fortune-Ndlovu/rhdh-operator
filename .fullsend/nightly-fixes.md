@@ -33,15 +33,28 @@ builds, or clusters run. The validation script repeats this check before buildin
 This deliberately limits regular nightly support; it does not focus or skip tests
 to turn a multi-failure run into a fix candidate.
 
-Fullsend's trusted post-script records the validated iteration in
-`output/<run>/validated-output.json`. Extraction requires that record, even if
-only one iteration exists; it never guesses from the latest directory. It checks
-every diagnosis against the schema, including human handoffs. Preserve the record
-with the run outputs when rehearsing extraction.
+## What remains local
 
-Publication serializes remote branch and PR updates across source runs.
-A retry can resume an identical remote branch without force-pushing. A changed
-base or changed patch requires human review.
+GitHub's `github-script` action selects failed jobs through its paginated Actions
+client. Fullsend uses its pinned shared JSON Schema validator for all diagnoses,
+including human handoffs. Each job gets one agent attempt: malformed output stops
+the run rather than starting another attempt. The workflow accepts only that
+single output directory, so no iteration recorder or custom extractor is needed.
+
+Only two operator-specific scripts remain in `rhdh/scripts/`: the patch/Ginkgo
+evidence checks and the baseline/candidate Kind test runner. The workflow uses
+standard `git` and `gh pr create --draft` commands to publish. There is no local
+discovery or publication helper, custom result validator, or lifecycle framework.
+
+Job dependencies, same-run artifacts, and hashes bind the validated patch and
+diagnosis to publication; there is no second validation-metadata format. Only the
+scanned patch and diagnosis are transferred. Raw validation logs stay on the
+disposable runner and are not uploaded; the custom log redactor has been removed.
+
+Publication serializes remote branch and PR updates across source runs. Existing
+branches or PRs stop publication without changes, including after a partially
+completed push. A maintainer must handle those retries. A moved base also stops
+publication; the workflow never force-pushes or automatically rebases a tested patch.
 
 ## Test locally
 
@@ -56,5 +69,5 @@ runtime or draft-publication readiness.
 Run the pilot's regression tests with:
 
 ```bash
-python3 -m unittest discover -s .fullsend/rhdh/scripts -p 'test_fullsend_upgrade_*.py' -v
+python3 -m unittest discover -s .fullsend/rhdh/tests -v
 ```

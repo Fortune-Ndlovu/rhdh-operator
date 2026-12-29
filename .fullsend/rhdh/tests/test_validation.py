@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 
-SCRIPT_DIR = Path(__file__).resolve().parent
+SCRIPT_DIR = Path(__file__).resolve().parents[1] / "scripts"
 FAKE_TOOL = r'''#!/usr/bin/env python3
 import json, os, sys
 name = os.path.basename(sys.argv[0])
@@ -43,10 +43,12 @@ elif name == "make" and ("test-e2e-upgrade" in args or "test-e2e" in args):
     report_arg = os.environ.get("GINKGO_TEST_ARGS", "")
     if report_arg.startswith("--json-report="):
         failed = (not candidate and os.environ.get("BASELINE_PASSES") != "1") or (candidate and os.environ.get("CANDIDATE_FAILS") == "1")
-        report = [{"SuiteSucceeded": not failed, "SuiteHasProgrammaticFocus": False,
-                   "SpecReports": [{"State": "failed" if failed else "passed", "LeafNodeText": "preserves existing instances during upgrade",
+        state = "failed" if failed else ("skipped" if candidate and os.environ.get("CANDIDATE_SKIPS") else "passed")
+        report = [{"SuiteSucceeded": not failed, "SuiteHasProgrammaticFocus": bool(candidate and os.environ.get("CANDIDATE_FOCUS")),
+                   "SpecReports": [{"State": state, "LeafNodeText": "preserves existing instances during upgrade",
                                     "ContainerHierarchyTexts": ["Operator upgrade with existing instances"],
-                                    "NumAttempts": 1, "Failure": {"Message": os.environ.get("REPORTED_ERROR", "distinctive failure message")}}]}]
+                                    "NumAttempts": int(os.environ.get("CANDIDATE_ATTEMPTS", "1")) if candidate else 1,
+                                    "Failure": {"Message": os.environ.get("REPORTED_ERROR", "distinctive failure message")}}]}]
         with open(report_arg.split("=", 1)[1], "w") as stream:
             json.dump(report, stream)
     if not candidate and os.environ.get("BASELINE_PASSES") != "1":
@@ -75,9 +77,7 @@ class ValidationFlowTest(unittest.TestCase):
         control = self.root / "control"
         control_scripts = control / ".fullsend/rhdh/scripts"
         control_scripts.mkdir(parents=True)
-        shutil.copyfile(SCRIPT_DIR / "fullsend_upgrade_candidate.py", control_scripts / "fullsend_upgrade_candidate.py")
         shutil.copyfile(SCRIPT_DIR / "fullsend_upgrade_failure.py", control_scripts / "fullsend_upgrade_failure.py")
-        shutil.copyfile(SCRIPT_DIR / "fullsend_upgrade_logs.py", control_scripts / "fullsend_upgrade_logs.py")
         (control / "hack").mkdir()
         calico = control / "hack/install-calico.sh"
         calico.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
@@ -108,12 +108,12 @@ class ValidationFlowTest(unittest.TestCase):
         return subprocess.run(["bash", str(SCRIPT_DIR / "fullsend_upgrade_validate.sh")],
                               env=dict(self.env, **env), capture_output=True, text=True, timeout=30)
 
-    def test_reproduced_then_passed_writes_validation(self):
+    def test_reproduced_then_passed_stages_only_the_tested_candidate(self):
         result = self.run_validation()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        data = json.loads((self.root / "validated/validation.json").read_text(encoding="utf-8"))
-        self.assertEqual(data["target_sha"], "a" * 40)
-        self.assertEqual(data["source_sha"], "b" * 40)
+        self.assertEqual((self.root / "validated/candidate.patch").read_bytes(), self.patch.read_bytes())
+        self.assertEqual((self.root / "validated/agent-result.json").read_bytes(), Path(self.env["RESULT_FILE"]).read_bytes())
+        self.assertEqual(sorted(p.name for p in (self.root / "validated").iterdir()), ["agent-result.json", "candidate.patch"])
         runs = (self.root / "tests-run.txt").read_text(encoding="utf-8").splitlines()
         self.assertEqual(runs[0], runs[3])  # Both runs use the unchanged test checkout.
         self.assertIn("baseline/dist/", runs[1])
@@ -123,8 +123,6 @@ class ValidationFlowTest(unittest.TestCase):
     def test_nightly_uses_regular_e2e_suite(self):
         result = self.run_validation(FAILURE_SUITE="nightly_e2e")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        data = json.loads((self.root / "validated/validation.json").read_text(encoding="utf-8"))
-        self.assertEqual(data["suite"], "nightly_e2e")
         runs = (self.root / "tests-run.txt").read_text(encoding="utf-8").splitlines()
         self.assertEqual(runs[2::3], ["test-e2e", "test-e2e"])
 
@@ -140,19 +138,26 @@ class ValidationFlowTest(unittest.TestCase):
         self.assertIn("5 failed specs", result.stdout)
         self.assertIn("human triage", result.stdout)
         self.assertFalse(trace.exists(), "Preflight must stop before make or kind is invoked")
-        self.assertFalse((self.root / "validated/validation.json").exists())
+        self.assertFalse((self.root / "validated").exists())
 
     def test_baseline_must_fail_and_candidate_must_pass(self):
         for options in ({"BASELINE_PASSES": "1"}, {"CANDIDATE_FAILS": "1"}):
             with self.subTest(options=options):
                 result = self.run_validation(**options)
                 self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertFalse((self.root / "validated/validation.json").exists())
+                self.assertFalse((self.root / "validated").exists())
 
     def test_unknown_suite_cannot_write_validation(self):
         result = self.run_validation(FAILURE_SUITE="unknown")
         self.assertNotEqual(result.returncode, 0)
-        self.assertFalse((self.root / "validated/validation.json").exists())
+        self.assertFalse((self.root / "validated").exists())
+
+    def test_skips_focus_or_retrying_the_failed_spec_cannot_pass_validation(self):
+        for env in ({"CANDIDATE_SKIPS": "1"}, {"CANDIDATE_FOCUS": "1"}, {"CANDIDATE_ATTEMPTS": "2"}):
+            with self.subTest(env=env):
+                result = self.run_validation(**env)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertFalse((self.root / "validated").exists())
 
     def test_suite_heading_is_not_a_failure_signature(self):
         heading = "[FAIL] Operator upgrade with existing instances"
@@ -160,24 +165,26 @@ class ValidationFlowTest(unittest.TestCase):
         Path(self.env["ORIGINAL_LOG"]).write_text(heading + "\noriginal unrelated error\n")
         result = self.run_validation()
         self.assertNotEqual(result.returncode, 0)
-        self.assertFalse((self.root / "validated/validation.json").exists())
+        self.assertFalse((self.root / "validated").exists())
 
     def test_signature_in_output_but_not_failure_message_is_rejected(self):
         result = self.run_validation(REPORTED_ERROR="a different underlying error")
         self.assertNotEqual(result.returncode, 0)
-        self.assertFalse((self.root / "validated/validation.json").exists())
+        self.assertFalse((self.root / "validated").exists())
 
     def test_validation_does_not_inherit_runner_credentials(self):
         result = self.run_validation(GH_TOKEN="dummy-private-value", GOOGLE_APPLICATION_CREDENTIALS="/unused/credentials")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_failed_candidate_keeps_redacted_diagnostics(self):
+    def test_raw_failure_logs_are_not_staged_or_printed(self):
         result = self.run_validation(CANDIDATE_FAILS="1")
         self.assertNotEqual(result.returncode, 0)
-        log = self.root / "upgrade-diagnostics/upgrade-candidate.log"
+        log = self.root / "upgrade-candidate.log"
         self.assertTrue(log.is_file())
         self.assertIn("candidate error message", log.read_text())
-        self.assertNotIn("sample-private-value", log.read_text())
+        self.assertNotIn("sample-private-value", result.stdout + result.stderr)
+        self.assertFalse((self.root / "validated").exists())
+        self.assertFalse((self.root / "upgrade-diagnostics").exists())
 
 
 if __name__ == "__main__":

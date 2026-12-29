@@ -32,12 +32,7 @@ cleanup() {
   if [[ "${created}" == true ]]; then
     kind delete cluster --name "${cluster}" || echo 'Could not delete validation cluster' >&2
   fi
-  if ! python3 "${CONTROL_DIR}/.fullsend/rhdh/scripts/fullsend_upgrade_logs.py" \
-    "${RUNNER_TEMP}" "${RUNNER_TEMP}/upgrade-diagnostics"; then
-    echo 'Could not retain redacted validation diagnostics' >&2
-    status=1
-  fi
-  echo "Validation diagnostics: ${RUNNER_TEMP}/upgrade-diagnostics"
+  # Raw cluster/test logs stay on this disposable runner, not in public artifacts.
   exit "$status"
 }
 trap cleanup EXIT
@@ -152,7 +147,7 @@ fi
 
 kind delete cluster --name "${cluster}"
 created=false
-python3 "${CONTROL_DIR}/.fullsend/rhdh/scripts/fullsend_upgrade_candidate.py" check --repo "${CANDIDATE_DIR}" --patch "${CANDIDATE_PATCH}"
+python3 "${CONTROL_DIR}/.fullsend/rhdh/scripts/fullsend_upgrade_failure.py" --repo "${CANDIDATE_DIR}" --patch "${CANDIDATE_PATCH}"
 git -C "${CANDIDATE_DIR}" apply -- "${CANDIDATE_PATCH}"
 (cd "${CANDIDATE_DIR}" && env -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STATE \
   -u GITHUB_STEP_SUMMARY -u GH_TOKEN -u GITHUB_TOKEN CONTAINER_ENGINE=docker \
@@ -173,18 +168,4 @@ python3 "${CONTROL_DIR}/.fullsend/rhdh/scripts/fullsend_upgrade_failure.py" "${R
 mkdir -p "${VALIDATED_DIR}"
 cp "${CANDIDATE_PATCH}" "${VALIDATED_DIR}/candidate.patch"
 cp "${RESULT_FILE}" "${VALIDATED_DIR}/agent-result.json"
-TARGET_SHA="${baseline_sha}" PATCH_SHA256="${patch_sha}" RESULT_SHA256="${result_sha}" python3 - "${VALIDATED_DIR}/validation.json" <<'PY'
-import json, os, sys
-e = os.environ
-with open(e['RESULT_FILE'], encoding='utf-8') as stream:
-    classification = json.load(stream)['classification']
-data = {'repository': e['GITHUB_REPOSITORY'], 'run_id': int(e['UPGRADE_RUN_ID']),
-        'attempt': int(e['UPGRADE_RUN_ATTEMPT']), 'job_id': int(e['UPGRADE_JOB_ID']),
-        'from_branch': e['UPGRADE_FROM_BRANCH'], 'to_branch': e['UPGRADE_TO_BRANCH'],
-        'target_sha': e['TARGET_SHA'], 'source_sha': e['SOURCE_SHA'],
-        'patch_sha256': e['PATCH_SHA256'], 'result_sha256': e['RESULT_SHA256'],
-        'classification': classification, 'suite': e['FAILURE_SUITE']}
-with open(sys.argv[1], 'w', encoding='utf-8') as stream:
-    json.dump(data, stream)
-PY
 echo 'Baseline reproduced; candidate passed the selected E2E test.'

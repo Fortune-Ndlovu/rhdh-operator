@@ -1,11 +1,47 @@
 #!/usr/bin/env python3
-"""Validate an error signature and bind it to Ginkgo's failure report."""
+"""Check the operator-only patch scope and evidence from the unchanged E2E suite."""
 
 import argparse
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
+
+
+def validate_patch(patch, repo):
+    patch = Path(patch).resolve()
+    text = patch.read_text(encoding="utf-8")
+    if not text or len(text.encode("utf-8")) > 1024 * 1024:
+        raise ValueError("patch is empty or too large")
+    root, paths = Path(repo).resolve(), set()
+    forbidden = re.compile(r"^(?:new file mode |deleted file mode |old mode |new mode |"
+                           r"similarity index |rename from |rename to |copy from |copy to |"
+                           r"GIT binary patch|Binary files )")
+    for line in text.splitlines():
+        if (forbidden.match(line) or re.match(r'^\+(?!\+).*\b(?:Skip|FIt|FDescribe|PIt|PDescribe)\s*\(', line)
+                or re.match(r'^-(?!-).*\b(?:It|Describe|When|Context)\s*\(', line)):
+            raise ValueError("patch changes file types or disables/removes tests")
+        if not line.startswith("diff --git "):
+            continue
+        match = re.fullmatch(r"diff --git a/([A-Za-z0-9_./-]+) b/([A-Za-z0-9_./-]+)", line)
+        if not match or match[1] != match[2]:
+            raise ValueError("invalid or renamed patch path")
+        path = match[1]
+        if (not path.startswith(("internal/controller/", "pkg/")) or not path.endswith(".go")
+                or path.endswith("_test.go") or any(p in (".", "..") for p in path.split("/")) or path in paths):
+            raise ValueError("patch path is outside the allowed scope")
+        candidate = root / path
+        if (not candidate.is_file() or not candidate.resolve().is_relative_to(root)
+                or any(p.is_symlink() for p in (candidate, *candidate.parents) if p != root)):
+            raise ValueError("patch path is not an existing regular file")
+        paths.add(path)
+    entries = subprocess.check_output(["git", "-C", str(root), "apply", "--numstat", "-z", "--", str(patch)]).split(b"\0")
+    parsed = [entry.decode("utf-8").split("\t", 2) for entry in entries[:-1]]
+    if (not paths or entries[-1] != b"" or any(len(p) != 3 or not p[0].isdigit() or not p[1].isdigit() for p in parsed)
+            or sorted(p[2] for p in parsed) != sorted(paths)):
+        raise ValueError("patch contains binary or unlisted paths")
+    subprocess.run(["git", "-C", str(root), "apply", "--check", "--", str(patch)], check=True)
 
 
 def original_failed_spec_count(log):
@@ -74,7 +110,15 @@ if __name__ == "__main__":
         parser.add_argument("--baseline")
         parser.add_argument("--original-log")
         parser.add_argument("--candidate")
+        parser.add_argument("--patch")
+        parser.add_argument("--repo")
         args = parser.parse_args()
+        if args.patch:
+            if not args.repo or args.result or args.preflight_log or args.baseline or args.original_log or args.candidate:
+                parser.error("--patch requires --repo and cannot be combined with failure evidence")
+            validate_patch(args.patch, args.repo)
+            print("Candidate changes only existing operator Go files and applies cleanly")
+            sys.exit(0)
         if args.preflight_log:
             if args.result or args.baseline or args.original_log or args.candidate:
                 parser.error("--preflight-log cannot be combined with result validation")
@@ -98,6 +142,6 @@ if __name__ == "__main__":
                                    Path(args.original_log).read_text())
             if args.candidate:
                 check_candidate(spec, json.loads(Path(args.candidate).read_text()))
-    except (OSError, ValueError, KeyError, TypeError) as exc:
+    except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as exc:
         print(f"Failure evidence rejected: {exc}", file=sys.stderr)
         sys.exit(1)
