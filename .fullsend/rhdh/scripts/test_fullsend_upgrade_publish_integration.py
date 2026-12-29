@@ -48,23 +48,17 @@ class PublicationRetryTest(unittest.TestCase):
                     "summary": "Database failure",
                     "evidence": ["job log"],
                     "failure_signature": "database migration was rejected",
-                    "jira_status": "unavailable",
-                    "related_jira": [],
                 }
             )
         )
-        self.env = {
-            key: value
-            for key, value in os.environ.items()
-            if not key.startswith("FULLSEND_JIRA_")
-        }
+        self.env = dict(os.environ)
 
     def git(self, *args):
         return subprocess.check_output(
             ["git", "-C", str(self.repo), *args], text=True, stderr=subprocess.PIPE
         )
 
-    def test_publication_resumes_a_real_git_branch_without_creating_another_issue(self):
+    def test_publication_resumes_an_identical_git_branch_without_another_push(self):
         self.git("checkout", "--detach", self.sha)
         remote = self.root / "remote.git"
         subprocess.run(["git", "init", "--bare", "-q", str(remote)], check=True)
@@ -109,39 +103,7 @@ class PublicationRetryTest(unittest.TestCase):
             EXPECTED_RESULT_SHA=result_hash,
             VERIFIED_ARTIFACT_DIR=str(artifact),
             TARGET_REPO_DIR=str(self.repo),
-            FULLSEND_JIRA_TOKEN="dummy",
-            FULLSEND_JIRA_EMAIL="user@example.com",
         )
-        description = "\n".join(
-            [
-                "Repository: org/repo",
-                "Workflow: Nightly checks (Upgrade)",
-                "Job: E2E Upgrade: release-2.1 => main",
-                "Step: Run E2E tests (RHDH Operator Upgrade path: release-2.1 => main)",
-                "Branch pair: release-2.1 => main",
-                "Failure signature: database migration was rejected",
-            ]
-        )
-        created = []
-
-        def opener(request, timeout):
-            if request.full_url.endswith("/search/jql"):
-                response = {"issues": [], "isLast": True}
-            elif request.full_url.endswith("/versions"):
-                response = []
-            elif request.full_url.endswith("/issue"):
-                created.append(json.loads(request.data))
-                response = {"key": "RHDHBUGS-123"}
-            else:
-                response = {
-                    "key": "RHDHBUGS-123",
-                    "fields": {
-                        "description": description,
-                        "status": {"statusCategory": {"key": "new"}},
-                    },
-                }
-            return io.BytesIO(json.dumps(response).encode())
-
         real_output = subprocess.check_output
         attempts = []
 
@@ -165,7 +127,7 @@ class PublicationRetryTest(unittest.TestCase):
             contextlib.redirect_stdout(io.StringIO()),
         ):
             with self.assertRaises(subprocess.CalledProcessError):
-                publish(opener=opener)
+                publish()
             pushed = self.git(
                 "ls-remote", "--heads", "origin", "refs/heads/fullsend/upgrade-42-1-7"
             )
@@ -175,7 +137,7 @@ class PublicationRetryTest(unittest.TestCase):
                 check=True,
             )
             os.environ["TARGET_REPO_DIR"] = str(retry)
-            publish(opener=opener)
+            publish()
             self.assertEqual(
                 self.git(
                     "ls-remote",
@@ -185,7 +147,6 @@ class PublicationRetryTest(unittest.TestCase):
                 ),
                 pushed,
             )
-        self.assertEqual(len(created), 1)
         self.assertEqual(len(attempts), 2)
 
 

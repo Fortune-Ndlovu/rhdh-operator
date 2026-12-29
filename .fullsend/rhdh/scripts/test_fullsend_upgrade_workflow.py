@@ -14,11 +14,25 @@ ROOT = Path(__file__).resolve().parents[3]
 
 
 class WorkflowSafetyTest(unittest.TestCase):
-    def test_fix_execution_requires_a_maintainer_dispatch(self):
+    def test_failed_nightlies_trigger_the_pilot_automatically(self):
         workflow = (ROOT / ".github/workflows/fullsend-nightly-upgrade.yaml").read_text()
-        self.assertNotIn("  workflow_run:", workflow)
+        self.assertRegex(workflow, r"workflow_run:\s+workflows:\s+- Nightly checks\s+- Nightly checks \(Upgrade\)\s+types: \[completed\]")
+        discovery = workflow.split("  discover:\n", 1)[1].split("    runs-on:", 1)[0]
+        self.assertIn("github.event_name == 'workflow_run'", discovery)
+        self.assertIn("github.event.workflow_run.conclusion == 'failure'", discovery)
         self.assertIn("github.event_name == 'workflow_dispatch'", workflow)
         self.assertNotIn("secrets: inherit", workflow)
+        self.assertNotRegex(workflow, r"(?m)^\s+environment:")
+
+    def test_nightly_pilot_has_no_jira_dependency(self):
+        for path in (".github/workflows/fullsend-nightly-upgrade.yaml",
+                     ".github/workflows/fullsend-upgrade-worker.yaml",
+                     ".fullsend/rhdh/harness/operator-upgrade-diagnose.yaml",
+                     ".fullsend/rhdh/agents/operator-upgrade-diagnose.md",
+                     ".fullsend/rhdh/scripts/fullsend_upgrade_candidate.py",
+                     ".fullsend/rhdh/scripts/fullsend_upgrade_publish.py"):
+            with self.subTest(path=path):
+                self.assertNotIn("jira", (ROOT / path).read_text().lower())
 
     def test_diagnosis_uses_read_credentials_without_reminting(self):
         harness = (ROOT / ".fullsend/rhdh/harness/operator-upgrade-diagnose.yaml").read_text()
@@ -77,8 +91,7 @@ class WorkflowHandoffTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual((self.root / "step-output").read_text(), "supported=false\n")
         self.assertIn("5 failed specs", (self.root / "step-summary").read_text())
-        for name in ("Search for potential Jira matches", "Diagnose and prepare candidate",
-                     "Extract eligible candidate"):
+        for name in ("Diagnose and prepare candidate", "Extract eligible candidate"):
             self.assertIn("if: steps.preflight.outputs.supported == 'true'", self.step(name))
         validate = self.workflow.split("  validate:\n", 1)[1].split("  publish:\n", 1)[0]
         self.assertIn("needs.diagnose.outputs.eligible == 'true'", validate)
@@ -98,15 +111,11 @@ class WorkflowHandoffTest(unittest.TestCase):
         selected.mkdir(parents=True)
         later.mkdir(parents=True)
         result = {"classification": classification, "summary": summary,
-                  "evidence": ["selected job log"], "jira_status": "unavailable",
-                  "related_jira": [], "failure_signature": "distinctive failure message"}
+                  "evidence": ["selected job log"], "failure_signature": "distinctive failure message"}
         (selected / "agent-result.json").write_text(json.dumps(result))
         if patch is not None:
             (selected / "candidate.patch").write_text(patch)
         (later / "agent-result.json").write_text(json.dumps(dict(result, summary="")))
-        (self.root / "upgrade-jira-evidence.json").write_text(
-            '{"status":"unavailable","public_candidates":[]}'
-        )
         recorded = subprocess.run(
             [str(ROOT / ".fullsend/rhdh/scripts/record-validated-output.py")], cwd=run,
             env=dict(self.env, FULLSEND_VALIDATED_ITERATION_DIR=str(selected)),

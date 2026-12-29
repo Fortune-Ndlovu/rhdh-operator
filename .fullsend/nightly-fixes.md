@@ -2,18 +2,29 @@
 
 The pilot handles eligible failed `Nightly checks` and `Nightly checks (Upgrade)`
 runs. It publishes a draft fix PR only after reproducing the baseline failure,
-validating the candidate, and ensuring public Jira tracking.
+validating the candidate, and scanning the proposed output for secrets.
 
 ## Run the pilot in GitHub Actions
 
-A maintainer dispatches `fullsend-nightly-upgrade.yaml` with `failed_run_id`
-set to a completed failed nightly run from this repository. The workflow must
-be available on the default branch. Scheduled failures alone do not start it.
+`fullsend-nightly-upgrade.yaml` listens for completed `Nightly checks` and
+`Nightly checks (Upgrade)` runs in the same repository. Successful or cancelled
+runs do not start diagnosis. A failed run automatically proceeds through job
+selection, diagnosis, validation, and draft publication when eligible; no
+per-run maintainer approval is required. A human reviews and merges the PR.
+
+The workflow must be available on the default branch. For troubleshooting,
+it can also be dispatched manually with `failed_run_id` set to a completed
+failed nightly run from this repository. Parasol does not receive upstream's
+completion events; each repository listens to its own nightlies.
 
 Set `FULLSEND_OPERATOR_UPGRADE_ENABLED=true` to enable diagnosis. Both that
 variable and `FULLSEND_OPERATOR_UPGRADE_FIX_ENABLED=true` must be set for
 validation and draft publication. Only default-branch targets can be published;
 other targets and non-fixable diagnoses require human triage.
+
+Jira integration is deferred until an approved automation account is available.
+The pilot does not search, create, or link Jira issues and needs no Jira secrets.
+Generated PRs link directly to the failed nightly job and the validation run.
 
 Before diagnosis, the workflow checks that the selected job's final Ginkgo
 failure summary and result agree on exactly one failed spec. Multiple failures,
@@ -25,13 +36,12 @@ to turn a multi-failure run into a fix candidate.
 Fullsend's trusted post-script records the validated iteration in
 `output/<run>/validated-output.json`. Extraction requires that record, even if
 only one iteration exists; it never guesses from the latest directory. It checks
-every diagnosis against the schema and runner's Jira evidence, including human
-handoffs. Preserve the record with the run outputs when rehearsing extraction.
+every diagnosis against the schema, including human handoffs. Preserve the record
+with the run outputs when rehearsing extraction.
 
-Publication serializes Jira handling across source runs. It checks public
-visibility before pushing and records the Jira key in the candidate commit.
+Publication serializes remote branch and PR updates across source runs.
 A retry can resume an identical remote branch without force-pushing. A changed
-base, changed patch, or missing association requires human review.
+base or changed patch requires human review.
 
 ## Test locally
 
@@ -41,7 +51,7 @@ production workflow's validation and publication gates.
 
 A native pilot must still show a genuine baseline failure and a passing candidate
 with the same full E2E suite. Local fixture tests do not establish Fullsend
-runtime, Jira, or draft-publication readiness.
+runtime or draft-publication readiness.
 
 Run the pilot's regression tests with:
 

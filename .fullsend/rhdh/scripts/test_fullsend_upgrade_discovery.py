@@ -70,6 +70,14 @@ class DiscoveryTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.select([job()], replay)
 
+    def test_workflow_completion_uses_the_event_run_without_a_manual_id(self):
+        original = event()
+        def unexpected_fetch(path):
+            self.fail(f"The completion event already identifies the run: {path}")
+        resolved = resolve_event(original, "workflow_run", "org/repo", "", unexpected_fetch)
+        self.assertIs(resolved, original)
+        self.assertEqual(self.select([job()], resolved)[0][0]["run_id"], 42)
+
     def test_nightly_main_only_input_preserves_release_matrix(self):
         workflow = (Path(__file__).resolve().parents[3] /
                     ".github/workflows/nightly-upgrade-test.yaml").read_text(encoding="utf-8")
@@ -96,7 +104,9 @@ class DiscoveryTest(unittest.TestCase):
 
     def test_wrong_or_untrusted_event_rejected(self):
         for field, value in [("path", "other.yaml"), ("event", "pull_request"),
-                             ("conclusion", "success"), ("head_branch", "other")]:
+                             ("conclusion", "success"), ("conclusion", "cancelled"),
+                             ("status", "in_progress"), ("head_branch", "other"),
+                             ("repository", {"full_name": "other/repo"})]:
             run = event()
             run["workflow_run"][field] = value
             with self.subTest(field=field), self.assertRaises(ValueError):

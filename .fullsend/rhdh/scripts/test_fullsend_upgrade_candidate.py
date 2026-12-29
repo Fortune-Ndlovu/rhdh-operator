@@ -82,16 +82,12 @@ class CandidateTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             check_git_paths(str(self.root), str(patch), ["pkg/example.go"])
 
-    def test_only_anonymously_found_jira_can_be_reported(self):
+    def test_diagnosis_is_validated_without_external_issue_evidence(self):
         result = {"classification": "operator_regression", "summary": "Upgrade fails",
-                  "evidence": ["job log"], "jira_status": "candidates_found",
-                  "failure_signature": "a distinctive failure", "related_jira": ["RHDHBUGS-123"]}
-        jira = {"status": "candidates_found", "public_candidates": [{"key": "RHDHBUGS-123"}]}
-        check_result(result, jira)
+                  "evidence": ["job log"], "failure_signature": "a distinctive failure"}
+        check_result(result)
         with self.assertRaises(ValueError):
-            check_result(dict(result, related_jira=["RHIDP-999"]), jira)
-        with self.assertRaises(ValueError):
-            check_result(dict(result, jira_status="no_candidates"), jira)
+            check_result(dict(result, summary=""))
 
 
 class CandidateCommandTest(unittest.TestCase):
@@ -107,15 +103,12 @@ class CandidateCommandTest(unittest.TestCase):
         self.run = self.artifact / "fullsend-run"
         self.destination = self.root / "candidate"
         self.destination.mkdir()
-        self.jira = self.root / "jira.json"
-        self.jira.write_text('{"status":"unavailable","public_candidates":[]}', encoding="utf-8")
 
     def write_output(self, iteration, **overrides):
         output = self.run / f"iteration-{iteration}/output"
         output.mkdir(parents=True)
         result = {"classification": "operator_regression", "summary": "Use the validated diagnosis",
-                  "evidence": ["selected job log"], "jira_status": "unavailable",
-                  "related_jira": [], "failure_signature": "a distinctive failure"}
+                  "evidence": ["selected job log"], "failure_signature": "a distinctive failure"}
         result.update(overrides)
         (output / "agent-result.json").write_text(json.dumps(result), encoding="utf-8")
         (output / "candidate.patch").write_text(PATCH, encoding="utf-8")
@@ -126,7 +119,7 @@ class CandidateCommandTest(unittest.TestCase):
             [sys.executable, str(Path(__file__).with_name("fullsend_upgrade_candidate.py")),
              "extract", "--repo", str(self.repo), "--artifact", str(self.artifact),
              "--patch", str(self.destination / "candidate.patch"),
-             "--result", str(self.destination / "agent-result.json"), "--jira", str(self.jira)],
+             "--result", str(self.destination / "agent-result.json")],
             capture_output=True, text=True,
         )
 
@@ -207,12 +200,12 @@ class CandidateCommandTest(unittest.TestCase):
         self.assertIn("not a regular output file", extracted.stderr)
         self.assertEqual(list(self.destination.iterdir()), [])
 
-    def test_handoff_cannot_report_unverified_jira_keys(self):
-        self.write_output(1, classification="image", related_jira=["RHDHBUGS-123"])
+    def test_handoff_cannot_include_unexpected_fields(self):
+        self.write_output(1, classification="image", unexpected="unvalidated output")
         (self.run / "validated-output.json").write_text('{"output":"iteration-1/output"}')
         result = self.extract()
         self.assertEqual(result.returncode, 1)
-        self.assertIn("not found by anonymous search", result.stderr)
+        self.assertIn("unexpected or missing diagnosis fields", result.stderr)
         self.assertEqual(list(self.destination.iterdir()), [])
 
     def test_postscript_rejects_missing_or_outside_runner_selection(self):

@@ -1,6 +1,11 @@
 name: Fullsend nightly upgrade fixes
 
 on:
+  workflow_run:
+    workflows:
+      - Nightly checks
+      - Nightly checks (Upgrade)
+    types: [completed]
   workflow_dispatch:
     inputs:
       failed_run_id:
@@ -31,7 +36,9 @@ jobs:
   discover:
     if: >-
       vars.FULLSEND_OPERATOR_UPGRADE_ENABLED == 'true' &&
-      github.event_name == 'workflow_dispatch'
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'workflow_run' &&
+        github.event.workflow_run.conclusion == 'failure'))
     runs-on: ubuntu-24.04
     permissions:
       actions: read
@@ -77,5 +84,3 @@ jobs:
     secrets:
       FULLSEND_GCP_WIF_PROVIDER: ${{ secrets.FULLSEND_GCP_WIF_PROVIDER }}
       FULLSEND_GCP_PROJECT_ID: ${{ secrets.FULLSEND_GCP_PROJECT_ID }}
-      FULLSEND_JIRA_TOKEN: ${{ secrets.FULLSEND_JIRA_TOKEN }}
-      FULLSEND_JIRA_EMAIL: ${{ secrets.FULLSEND_JIRA_EMAIL }}

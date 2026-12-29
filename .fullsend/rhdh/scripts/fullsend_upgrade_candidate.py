@@ -92,17 +92,12 @@ def check_git_paths(repo, patch, allowed_paths):
         raise ValueError("patch contains paths not present in its validated headers")
 
 
-def check_result(result, jira):
+def check_result(result):
     validator_path = Path(__file__).resolve().with_name("validate-operator-upgrade.py")
     spec = importlib.util.spec_from_file_location("upgrade_result_validator", validator_path)
     validator = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(validator)
     validator.validate(result)
-    if result["jira_status"] != jira.get("status"):
-        raise ValueError("Jira status differs from the runner's search result")
-    public_keys = {issue["key"] for issue in jira.get("public_candidates", [])}
-    if not set(result["related_jira"]).issubset(public_keys):
-        raise ValueError("a related Jira issue was not found by anonymous search")
 
 
 def main():
@@ -112,13 +107,12 @@ def main():
     parser.add_argument("--artifact")
     parser.add_argument("--patch", required=True)
     parser.add_argument("--result")
-    parser.add_argument("--jira")
     args = parser.parse_args()
     if args.operation == "extract":
-        if not args.artifact or not args.result or not args.jira:
-            raise ValueError("extract requires --artifact, --result and --jira")
+        if not args.artifact or not args.result:
+            raise ValueError("extract requires --artifact and --result")
         source, result = find_candidate(args.artifact)
-        check_result(result, json.loads(Path(args.jira).read_text(encoding="utf-8")))
+        check_result(result)
         if source is None:
             print("No eligible patch; hand off the diagnosis")
             return 2

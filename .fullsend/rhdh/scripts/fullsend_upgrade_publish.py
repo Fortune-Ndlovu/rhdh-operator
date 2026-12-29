@@ -11,7 +11,6 @@ import sys
 from pathlib import Path
 
 from fullsend_upgrade_candidate import check_git_paths, check_patch
-from fullsend_upgrade_jira import ensure_issue
 
 
 SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -50,33 +49,7 @@ def run(*args, cwd=None):
     return subprocess.check_output(args, cwd=cwd, text=True).strip()
 
 
-def ensure_jira_issue(metadata, result, run_url, existing_key=None, opener=None):
-    signature = result.get("failure_signature")
-    if not isinstance(signature, str) or not signature.strip():
-        raise ValueError("diagnosis is missing a failure signature for Jira lookup")
-    context = {
-        "repository": metadata["repository"],
-        "suite": metadata["suite"],
-        "from_branch": metadata["from_branch"],
-        "to_branch": metadata["to_branch"],
-        "failure_signature": signature.strip(),
-        "run_url": run_url,
-        "job_url": f"{run_url}/job/{metadata['job_id']}",
-    }
-    if existing_key:
-        context["existing_issue_key"] = existing_key
-    jira = ensure_issue(
-        os.environ.get("FULLSEND_JIRA_TOKEN", ""),
-        os.environ.get("FULLSEND_JIRA_EMAIL", ""),
-        context,
-        **({"opener": opener} if opener is not None else {}),
-    )
-    if jira.get("status") not in {"existing", "created"} or not isinstance(jira.get("issue_key"), str):
-        raise ValueError(f"Jira issue was not ensured: {jira.get('reason', 'unknown error')}")
-    return jira["issue_key"], jira["status"]
-
-
-def main(opener=None):
+def main():
     repo_dir = Path(os.environ["TARGET_REPO_DIR"]).resolve()
     artifact = Path(os.environ["VERIFIED_ARTIFACT_DIR"]).resolve()
     patch = artifact / "candidate.patch"
@@ -106,7 +79,6 @@ def main(opener=None):
     run("git", "checkout", "-b", branch, cwd=repo_dir)
     run("git", "apply", "--", str(patch), cwd=repo_dir)
     run("git", "add", "--", *paths, cwd=repo_dir)
-    existing_key = None
     if remote_branch:
         remote_commit = remote_branch.split()[0]
         if not SHA.fullmatch(remote_commit):
@@ -116,11 +88,6 @@ def main(opener=None):
                 or run("git", "show", "-s", "--format=%T", remote_commit, cwd=repo_dir)
                 != run("git", "write-tree", cwd=repo_dir)):
             raise ValueError("existing candidate branch differs; human review required")
-        message = run("git", "show", "-s", "--format=%B", remote_commit, cwd=repo_dir)
-        keys = re.findall(r"^Fullsend-Jira: ((?:RHDHBUGS|RHIDP)-[1-9][0-9]*)$", message, re.MULTILINE)
-        if len(keys) != 1:
-            raise ValueError("existing candidate branch has no unique Jira association")
-        existing_key = keys[0]
     existing = run("gh", "pr", "list", "--repo", metadata["repository"], "--state", "all",
                    "--head", branch, "--base", metadata["to_branch"], "--json", "number", "--jq", ". | length")
     if existing != "0":
@@ -128,15 +95,10 @@ def main(opener=None):
         return
 
     run_url = f"{server}/{metadata['repository']}/actions/runs/{metadata['run_id']}"
-    jira_options = {"opener": opener} if opener is not None else {}
-    if existing_key:
-        jira_key, jira_status = ensure_jira_issue(metadata, result, run_url, existing_key=existing_key, **jira_options)
-    else:
-        jira_key, jira_status = ensure_jira_issue(metadata, result, run_url, **jira_options)
     if not remote_branch:
         run("git", "-c", "user.name=github-actions[bot]", "-c",
             "user.email=41898282+github-actions[bot]@users.noreply.github.com",
-            "commit", "-m", "fix: address nightly operator failure", "-m", f"Fullsend-Jira: {jira_key}", cwd=repo_dir)
+            "commit", "-m", "fix: address nightly operator failure", cwd=repo_dir)
         run("gh", "auth", "setup-git")
         run("git", "push", "origin", f"HEAD:refs/heads/{branch}", cwd=repo_dir)
     # Refuse to open a PR if the base changed during the push. The new branch is
@@ -156,14 +118,13 @@ def main(opener=None):
         "Automated fix candidate for a nightly operator failure, produced only after reproducing the baseline failure and validating the candidate patch.\n\n"
         f"Agent diagnosis (verify during review):\n\n{quoted_summary}\n\n"
         "## Which issue(s) does this PR fix or relate to\n\n"
-        f"https://redhat.atlassian.net/browse/{jira_key}\n\n"
+        f"Failed nightly job: {run_url}/job/{metadata['job_id']}\n\n"
         "## PR acceptance criteria\n\n"
         "- [x] Tests\n"
         "- [ ] Documentation\n\n"
         "## How to test changes / Special notes to the reviewer\n\n"
         f"- Failed run: {run_url} (attempt {metadata['attempt']}, job {metadata['job_id']})\n"
         f"- {suite_description}\n"
-        f"- Jira handling: `{jira_status}`\n"
         f"- Classification: `{metadata['classification']}`\n"
         f"- Source / target commits: `{metadata['source_sha']}` / `{metadata['target_sha']}`\n"
         f"- Validation: {validation_url} — baseline failed and candidate passed `{test_command}`.\n\n"
@@ -172,9 +133,6 @@ def main(opener=None):
         "Container images are built and pushed to Quay automatically when relevant files change.\n"
         "Image links will be posted in a PR comment once the push completes.\n"
     )
-    if result.get("related_jira"):
-        body += "\nAdditional related public Jira candidates from diagnosis (verify relevance):\n"
-        body += "".join(f"- https://redhat.atlassian.net/browse/{key}\n" for key in result["related_jira"])
     body_file = artifact / "pr-body.md"
     body_file.write_text(body, encoding="utf-8")
     url = run("gh", "pr", "create", "--repo", metadata["repository"], "--head", branch,

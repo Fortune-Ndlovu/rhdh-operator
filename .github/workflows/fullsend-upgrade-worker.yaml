@@ -12,8 +12,6 @@ on:
     secrets:
       FULLSEND_GCP_WIF_PROVIDER: { required: true }
       FULLSEND_GCP_PROJECT_ID: { required: true }
-      FULLSEND_JIRA_TOKEN: { required: false }
-      FULLSEND_JIRA_EMAIL: { required: false }
 
 permissions: {}
 
@@ -79,19 +77,12 @@ jobs:
           fi
           [[ "$status" -eq 0 ]]
           echo 'supported=true' >> "$GITHUB_OUTPUT"
-      - name: Search for potential Jira matches
-        if: steps.preflight.outputs.supported == 'true'
-        env:
-          FULLSEND_JIRA_TOKEN: ${{ secrets.FULLSEND_JIRA_TOKEN }}
-          FULLSEND_JIRA_EMAIL: ${{ secrets.FULLSEND_JIRA_EMAIL }}
-        run: python3 .fullsend/rhdh/scripts/fullsend_upgrade_jira.py search "$RUNNER_TEMP/upgrade-jira-evidence.json"
       - name: Diagnose and prepare candidate
         if: steps.preflight.outputs.supported == 'true'
         uses: fullsend-ai/fullsend@d11de3ea0dde5aa652110b6716c19e000c426df7 # v0.57.1
         env:
           GH_TOKEN: ${{ github.token }}
           REPO_FULL_NAME: ${{ github.repository }}
-          JIRA_EVIDENCE_PATH: ${{ runner.temp }}/upgrade-jira-evidence.json
           ANTHROPIC_VERTEX_PROJECT_ID: ${{ secrets.FULLSEND_GCP_PROJECT_ID }}
           GOOGLE_CLOUD_PROJECT: ${{ secrets.FULLSEND_GCP_PROJECT_ID }}
           CLOUD_ML_REGION: ${{ vars.FULLSEND_GCP_REGION }}
@@ -117,8 +108,7 @@ jobs:
           # Extraction fails closed if that record is absent or invalid.
           set +e
           python3 .fullsend/rhdh/scripts/fullsend_upgrade_candidate.py extract --repo target-repo --artifact output \
-            --patch "$RUNNER_TEMP/candidate/candidate.patch" --result "$RUNNER_TEMP/candidate/agent-result.json" \
-            --jira "$RUNNER_TEMP/upgrade-jira-evidence.json"
+            --patch "$RUNNER_TEMP/candidate/candidate.patch" --result "$RUNNER_TEMP/candidate/agent-result.json"
           status=$?
           set -e
           if [[ "$status" -eq 2 ]]; then
@@ -238,8 +228,7 @@ jobs:
     needs: [diagnose, validate]
     if: needs.validate.result == 'success'
     runs-on: ubuntu-24.04
-    # A different failed run can represent the same failure. The Jira lookup
-    # and create must have a single writer, independent of source run/job IDs.
+    # Serialize remote branch and PR updates across failed runs.
     concurrency:
       group: fullsend-operator-publish-${{ github.repository }}
       cancel-in-progress: false
@@ -264,10 +253,7 @@ jobs:
       - name: Publish draft PR
         env:
           GH_TOKEN: ${{ github.token }}
-          FULLSEND_JIRA_TOKEN: ${{ secrets.FULLSEND_JIRA_TOKEN }}
-          FULLSEND_JIRA_EMAIL: ${{ secrets.FULLSEND_JIRA_EMAIL }}
           TARGET_REPO_DIR: ${{ github.workspace }}/target-repo
-          FULLSEND_RHDHBUGS_AFFECTS_VERSION: ${{ vars.FULLSEND_RHDHBUGS_AFFECTS_VERSION }}
           VERIFIED_ARTIFACT_DIR: ${{ runner.temp }}/validated
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           EXPECTED_TARGET_SHA: ${{ needs.diagnose.outputs.target_sha }}

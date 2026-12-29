@@ -16,8 +16,6 @@ host_files:
   - src: ${GCP_OIDC_TOKEN_FILE}
     dest: /sandbox/workspace/.gcp-oidc-token
     optional: true
-  - src: ${JIRA_EVIDENCE_PATH}
-    dest: /sandbox/workspace/upgrade-jira-evidence.json
 
 validation_loop:
   script: rhdh/scripts/validate-operator-upgrade.py

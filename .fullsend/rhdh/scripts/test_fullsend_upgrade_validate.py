@@ -17,8 +17,8 @@ args = sys.argv[1:]
 if name in {"make", "kind"} and "TOOLS_TRACE_FILE" in os.environ:
     with open(os.environ["TOOLS_TRACE_FILE"], "a", encoding="utf-8") as stream:
         stream.write(name + " " + " ".join(args) + "\n")
-if name == "make" and any(key.startswith("FULLSEND_JIRA_") for key in os.environ):
-    print("Jira credentials reached a build/test process", file=sys.stderr)
+if name == "make" and any(key in os.environ for key in ("GH_TOKEN", "GOOGLE_APPLICATION_CREDENTIALS")):
+    print("Runner credentials reached a build/test process", file=sys.stderr)
     sys.exit(8)
 if name == "git":
     if "rev-parse" in args:
@@ -167,8 +167,8 @@ class ValidationFlowTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse((self.root / "validated/validation.json").exists())
 
-    def test_validation_does_not_inherit_jira_credentials(self):
-        result = self.run_validation(FULLSEND_JIRA_TOKEN="dummy-private-value", FULLSEND_JIRA_EMAIL="user@example.com")
+    def test_validation_does_not_inherit_runner_credentials(self):
+        result = self.run_validation(GH_TOKEN="dummy-private-value", GOOGLE_APPLICATION_CREDENTIALS="/unused/credentials")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_failed_candidate_keeps_redacted_diagnostics(self):
