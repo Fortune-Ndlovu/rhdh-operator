@@ -220,7 +220,8 @@ jobs:
           git apply --index -- "$patch"
           export LOCALBIN="$PWD/bin"
           ./hack/copy-local-dynamic-plugins.sh rhdh "$LOCALBIN"
-          if go test ./pkg/... ./internal/controller/... | tee "$RUNNER_TEMP/tests.log"; then
+          if env -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STATE -u GITHUB_STEP_SUMMARY \
+            go test ./pkg/... ./internal/controller/... | tee "$RUNNER_TEMP/tests.log"; then
             echo 'passed=true' >> "$GITHUB_OUTPUT"
             exit 0
           else
@@ -295,7 +296,7 @@ jobs:
           set -euo pipefail
           [[ "$(sha256sum "$CANDIDATE_PATCH" | cut -d' ' -f1)" == "$EXPECTED_PATCH_SHA" ]]
           [[ "$(sha256sum "$RESULT_FILE" | cut -d' ' -f1)" == "$EXPECTED_RESULT_SHA" ]]
-          if bash .fullsend/rhdh/scripts/fullsend_upgrade_validate.sh; then
+          if env -u GITHUB_OUTPUT bash .fullsend/rhdh/scripts/fullsend_upgrade_validate.sh; then
             echo 'passed=true' >> "$GITHUB_OUTPUT"
           else
             [[ -z "$UPGRADE_FAILED_TESTS" ]] || exit 1

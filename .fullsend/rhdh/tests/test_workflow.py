@@ -221,6 +221,13 @@ class WorkflowStepTest(unittest.TestCase):
         result = self.run_step("Test candidate packages", EXPECTED_PATCH_SHA=hashlib.sha256(PATCH.encode()).hexdigest())
         self.assertEqual(result.returncode, 17, result.stderr)
 
+    def test_successful_package_tests_cannot_write_step_outputs(self):
+        self.prepare_unit_tests()
+        self.tool("go", '#!/bin/sh\n[ -z "$GITHUB_OUTPUT" ] && [ -z "$GITHUB_ENV" ]\n')
+        result = self.run_step("Test candidate packages", EXPECTED_PATCH_SHA=hashlib.sha256(PATCH.encode()).hexdigest())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / "step-output").read_text(), "passed=true\n")
+
     def test_only_first_go_failure_returns_test_names(self):
         self.prepare_unit_tests()
         self.tool("go", '#!/bin/sh\necho "--- FAIL: TestMerge (0.01s)"\necho "private details"\nexit 1\n')
@@ -244,9 +251,11 @@ class WorkflowStepTest(unittest.TestCase):
         # Use the real outer shell and a failing validation script.
         command = body("Reproduce baseline and validate candidate").replace(
             "bash .fullsend/rhdh/scripts/fullsend_upgrade_validate.sh", "false")
+
         def validate(previous=""):
             return subprocess.run(["/bin/bash", "-c", command], cwd=self.root, capture_output=True,
                                   env=dict(self.env, UPGRADE_FAILED_TESTS=previous))
+
         self.assertNotEqual(validate().returncode, 0)
         spec = {"State": "failed", "LeafNodeLocation": {"FileName": "/repo/e2e_test.go", "LineNumber": 42},
                 "Failure": {"Message": "private details"}}
