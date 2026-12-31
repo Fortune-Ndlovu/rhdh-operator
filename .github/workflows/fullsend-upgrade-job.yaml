@@ -1,0 +1,40 @@
+name: Fullsend upgrade attempts
+
+on:
+  workflow_call:
+    inputs:
+      selection: { required: true, type: string }
+    secrets:
+      FULLSEND_GCP_WIF_PROVIDER: { required: true }
+      FULLSEND_GCP_PROJECT_ID: { required: true }
+
+jobs:
+  first:
+    uses: ./.github/workflows/fullsend-upgrade-worker.yaml
+    with:
+      run_id: ${{ fromJSON(inputs.selection).run_id }}
+      attempt: ${{ fromJSON(inputs.selection).attempt }}
+      job_id: ${{ fromJSON(inputs.selection).job_id }}
+      from_branch: ${{ fromJSON(inputs.selection).from_branch }}
+      to_branch: ${{ fromJSON(inputs.selection).to_branch }}
+      suite: ${{ fromJSON(inputs.selection).suite }}
+    secrets: &credentials
+      FULLSEND_GCP_WIF_PROVIDER: ${{ secrets.FULLSEND_GCP_WIF_PROVIDER }}
+      FULLSEND_GCP_PROJECT_ID: ${{ secrets.FULLSEND_GCP_PROJECT_ID }}
+
+  retry:
+    needs: first
+    if: needs.first.outputs.failed_tests != ''
+    uses: ./.github/workflows/fullsend-upgrade-worker.yaml
+    with:
+      run_id: ${{ fromJSON(inputs.selection).run_id }}
+      attempt: ${{ fromJSON(inputs.selection).attempt }}
+      job_id: ${{ fromJSON(inputs.selection).job_id }}
+      from_branch: ${{ fromJSON(inputs.selection).from_branch }}
+      to_branch: ${{ fromJSON(inputs.selection).to_branch }}
+      suite: ${{ fromJSON(inputs.selection).suite }}
+      failed_tests: ${{ needs.first.outputs.failed_tests }}
+      previous_patch_sha: ${{ needs.first.outputs.patch_sha }}
+      target_sha: ${{ needs.first.outputs.target_sha }}
+      source_sha: ${{ needs.first.outputs.source_sha }}
+    secrets: *credentials

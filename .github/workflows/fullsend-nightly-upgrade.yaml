@@ -17,6 +17,7 @@ on:
       - .github/workflows/fullsend-nightly-upgrade.yaml
       - .fullsend/rhdh/**
       - .github/workflows/fullsend-upgrade-worker.yaml
+      - .github/workflows/fullsend-upgrade-job.yaml
 
 permissions: {}
 
@@ -113,14 +114,9 @@ jobs:
       contents: write
       pull-requests: write
       id-token: write
-    uses: ./.github/workflows/fullsend-upgrade-worker.yaml
+    uses: ./.github/workflows/fullsend-upgrade-job.yaml
     with:
-      run_id: ${{ matrix.run_id }}
-      attempt: ${{ matrix.attempt }}
-      job_id: ${{ matrix.job_id }}
-      from_branch: ${{ matrix.from_branch }}
-      to_branch: ${{ matrix.to_branch }}
-      suite: ${{ matrix.suite }}
+      selection: ${{ toJSON(matrix) }}
     secrets:
       FULLSEND_GCP_WIF_PROVIDER: ${{ secrets.FULLSEND_GCP_WIF_PROVIDER }}
       FULLSEND_GCP_PROJECT_ID: ${{ secrets.FULLSEND_GCP_PROJECT_ID }}

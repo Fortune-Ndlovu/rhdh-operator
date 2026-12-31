@@ -204,7 +204,7 @@ class WorkflowStepTest(unittest.TestCase):
         self.assertEqual((self.root / "step-output").read_text(), "eligible=false\n")
         self.assertFalse((self.root / "candidate").exists())
 
-    def test_unit_test_failure_stops_the_patched_candidate(self):
+    def prepare_unit_tests(self):
         inputs = self.root / "candidate-input"
         inputs.mkdir()
         (inputs / "candidate.patch").write_text(PATCH)
@@ -213,10 +213,47 @@ class WorkflowStepTest(unittest.TestCase):
         setup.write_text("#!/bin/sh\nexit 0\n")
         setup.chmod(0o755)
         self.tool("make", '#!/bin/sh\n[ "$1" = local-dynamic-plugins ]\n')
+
+    def test_unit_test_failure_stops_the_patched_candidate(self):
+        self.prepare_unit_tests()
         self.tool("go", '#!/bin/sh\n[ "$(cat pkg/example.go)" = new ] || exit 1\n'
                   '[ "$*" = "test ./pkg/... ./internal/controller/..." ] || exit 2\nexit 17\n')
         result = self.run_step("Test candidate packages", EXPECTED_PATCH_SHA=hashlib.sha256(PATCH.encode()).hexdigest())
         self.assertEqual(result.returncode, 17, result.stderr)
+
+    def test_only_first_go_failure_returns_test_names(self):
+        self.prepare_unit_tests()
+        self.tool("go", '#!/bin/sh\necho "--- FAIL: TestMerge (0.01s)"\necho "private details"\nexit 1\n')
+        output = self.root / "step-output"
+        for previous in ("", "TestMerge"):
+            result = self.run_step("Test candidate packages", UPGRADE_FAILED_TESTS=previous,
+                                   EXPECTED_PATCH_SHA=hashlib.sha256(PATCH.encode()).hexdigest())
+            if previous:
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(output.exists())
+            else:
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(output.read_text(), "failed_tests=TestMerge\n")
+                output.unlink()
+                self.git("restore", "--source=HEAD", "--staged", "--worktree", "pkg/example.go")
+
+    def test_e2e_retry_needs_a_failed_candidate_spec(self):
+        self.publication()
+        self.env.update(CANDIDATE_PATCH=str(self.root / "candidate-input/candidate.patch"),
+                        RESULT_FILE=str(self.root / "candidate-input/agent-result.json"))
+        # Use the real outer shell and a failing validation script.
+        command = body("Reproduce baseline and validate candidate").replace(
+            "bash .fullsend/rhdh/scripts/fullsend_upgrade_validate.sh", "false")
+        def validate(previous=""):
+            return subprocess.run(["/bin/bash", "-c", command], cwd=self.root, capture_output=True,
+                                  env=dict(self.env, UPGRADE_FAILED_TESTS=previous))
+        self.assertNotEqual(validate().returncode, 0)
+        spec = {"State": "failed", "LeafNodeLocation": {"FileName": "/repo/e2e_test.go", "LineNumber": 42},
+                "Failure": {"Message": "private details"}}
+        (self.root / "upgrade-candidate.json").write_text(json.dumps([{"SpecReports": [spec]}]))
+        self.assertNotEqual(validate("TestMerge").returncode, 0)
+        self.assertEqual(validate().returncode, 0)
+        self.assertEqual((self.root / "step-output").read_text(), "failed_tests=e2e_test.go:42\n")
 
     def publication(self):
         artifact = self.root / "candidate-input"
@@ -310,7 +347,11 @@ class WorkflowContractTest(unittest.TestCase):
         self.assertIn("needs.diagnose.outputs.eligible == 'true'", unit_tests)
         self.assertIn("vars.FULLSEND_OPERATOR_UPGRADE_FIX_ENABLED == 'true'", unit_tests)
         self.assertIn("inputs.to_branch == github.event.repository.default_branch", unit_tests)
-        self.assertIn("if: needs.validate.result == 'success'", WORKER)
+        self.assertIn("if: needs.unit_tests.outputs.passed == 'true'", WORKER)
+        self.assertIn("needs.validate.outputs.passed == 'true'", WORKER)
+        attempts = (ROOT / ".github/workflows/fullsend-upgrade-job.yaml").read_text()
+        self.assertEqual(attempts.count("uses: ./.github/workflows/fullsend-upgrade-worker.yaml"), 2)
+        self.assertIn("if: needs.first.outputs.failed_tests != ''", attempts)
         for text in (ENTRY, WORKER, HARNESS):
             self.assertNotIn("jira", text.lower())
             self.assertNotIn("secrets: inherit", text)

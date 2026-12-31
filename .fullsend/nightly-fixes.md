@@ -5,6 +5,11 @@ and `Nightly checks (Upgrade)` workflows. It opens a draft PR against the defaul
 branch only if the fix passes unit tests, the unchanged operator reproduces
 the failure and the fix passes the full E2E suite. A maintainer reviews and merges the PR.
 
+If a proposed fix fails a Go test or an E2E spec, Fullsend gets one more
+attempt on the same revisions. It receives the previous patch and failed
+test names or locations. The replacement must pass all checks from scratch.
+Setup failures and failures to reproduce the original bug stop the run.
+
 ## Enable after merge
 
 1. Allow GitHub Actions to create pull requests and enable both nightly workflows.
