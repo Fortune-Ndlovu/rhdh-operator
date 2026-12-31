@@ -204,6 +204,20 @@ class WorkflowStepTest(unittest.TestCase):
         self.assertEqual((self.root / "step-output").read_text(), "eligible=false\n")
         self.assertFalse((self.root / "candidate").exists())
 
+    def test_unit_test_failure_stops_the_patched_candidate(self):
+        inputs = self.root / "candidate-input"
+        inputs.mkdir()
+        (inputs / "candidate.patch").write_text(PATCH)
+        (self.repo / "hack").mkdir()
+        setup = self.repo / "hack/copy-local-dynamic-plugins.sh"
+        setup.write_text("#!/bin/sh\nexit 0\n")
+        setup.chmod(0o755)
+        self.tool("make", '#!/bin/sh\n[ "$1" = local-dynamic-plugins ]\n')
+        self.tool("go", '#!/bin/sh\n[ "$(cat pkg/example.go)" = new ] || exit 1\n'
+                  '[ "$*" = "test ./pkg/... ./internal/controller/..." ] || exit 2\nexit 17\n')
+        result = self.run_step("Test candidate packages", EXPECTED_PATCH_SHA=hashlib.sha256(PATCH.encode()).hexdigest())
+        self.assertEqual(result.returncode, 17, result.stderr)
+
     def publication(self):
         artifact = self.root / "candidate-input"
         artifact.mkdir()
@@ -275,7 +289,7 @@ elif args != ['auth', 'setup-git']:
 class WorkflowContractTest(unittest.TestCase):
     def test_validation_and_publication_share_the_scanned_candidate(self):
         self.assertEqual(WORKER.count("uses: actions/upload-artifact@"), 1)
-        for job in ("diagnose", "validate", "publish"):
+        for job in ("diagnose", "unit_tests", "validate", "publish"):
             section = re.split(r"^  \w+:$", WORKER.split(f"  {job}:\n", 1)[1], maxsplit=1, flags=re.M)[0]
             self.assertIn("name: upgrade-candidate-${{ inputs.job_id }}", section)
 
@@ -289,11 +303,13 @@ class WorkflowContractTest(unittest.TestCase):
         self.assertNotIn("post_script:", HARNESS)
         for name in ("Diagnose and prepare candidate", "Extract eligible candidate"):
             self.assertIn("if: steps.preflight.outputs.supported == 'true'", step(name))
+        unit_tests = WORKER.split("  unit_tests:\n", 1)[1].split("  validate:\n", 1)[0]
+        self.assertIn("  validate:\n    needs: [diagnose, unit_tests]", WORKER)
         validation = WORKER.split("  validate:\n", 1)[1].split("  publish:\n", 1)[0]
         self.assertIn("gh api --allow-escape-sequences", validation)
-        self.assertIn("needs.diagnose.outputs.eligible == 'true'", validation)
-        self.assertIn("vars.FULLSEND_OPERATOR_UPGRADE_FIX_ENABLED == 'true'", validation)
-        self.assertIn("inputs.to_branch == github.event.repository.default_branch", validation)
+        self.assertIn("needs.diagnose.outputs.eligible == 'true'", unit_tests)
+        self.assertIn("vars.FULLSEND_OPERATOR_UPGRADE_FIX_ENABLED == 'true'", unit_tests)
+        self.assertIn("inputs.to_branch == github.event.repository.default_branch", unit_tests)
         self.assertIn("if: needs.validate.result == 'success'", WORKER)
         for text in (ENTRY, WORKER, HARNESS):
             self.assertNotIn("jira", text.lower())

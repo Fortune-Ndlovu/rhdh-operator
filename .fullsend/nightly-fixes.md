@@ -2,8 +2,8 @@
 
 Fullsend investigates failed E2E tests from this repository's `Nightly checks`
 and `Nightly checks (Upgrade)` workflows. It opens a draft PR against the default
-branch only if it reproduces the same failure and the full suite passes with the
-fix. A maintainer reviews and merges the PR.
+branch only if the fix passes unit tests, the unchanged operator reproduces
+the failure and the fix passes the full E2E suite. A maintainer reviews and merges the PR.
 
 ## Enable after merge
 

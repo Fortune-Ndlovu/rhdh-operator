@@ -146,12 +146,49 @@ jobs:
         run: |
           echo 'Candidate not validated or published: fix pilot is disabled or the target is a release branch.' >> "$GITHUB_STEP_SUMMARY"
 
-  validate:
+  unit_tests:
     needs: diagnose
     if: >-
       needs.diagnose.outputs.eligible == 'true' &&
       inputs.to_branch == github.event.repository.default_branch &&
       vars.FULLSEND_OPERATOR_UPGRADE_FIX_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.diagnose.outputs.target_sha }}
+          path: target-repo
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: upgrade-candidate-${{ inputs.job_id }}
+          path: ${{ runner.temp }}/candidate-input
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: target-repo/go.mod
+          cache: false
+      - name: Test candidate packages
+        env:
+          EXPECTED_PATCH_SHA: ${{ needs.diagnose.outputs.patch_sha }}
+          OPERATOR_DP_PROCESSING: 'true'
+          DISABLE_CATALOG_CONTROLLER: 'true'
+          RELATED_IMAGE_plugin_installer: quay.io/rhdh-community/rhdh-plugin-installer:latest
+        run: |
+          set -euo pipefail
+          cd target-repo
+          patch="$RUNNER_TEMP/candidate-input/candidate.patch"
+          [[ "$(sha256sum "$patch" | cut -d' ' -f1)" == "$EXPECTED_PATCH_SHA" ]]
+          make local-dynamic-plugins
+          git apply --index -- "$patch"
+          export LOCALBIN="$PWD/bin"
+          ./hack/copy-local-dynamic-plugins.sh rhdh "$LOCALBIN"
+          go test ./pkg/... ./internal/controller/...
+
+  validate:
+    needs: [diagnose, unit_tests]
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     permissions:
