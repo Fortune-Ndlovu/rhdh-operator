@@ -23,9 +23,14 @@ if logs are unavailable, incomplete, stale, or ambiguous, report `needs_human`.
 The pilot supports exactly one identifiable failed spec. If multiple specs
 failed, or the count is unclear, report `needs_human` without a patch. Keep the
 full-suite test selection unchanged.
-Compare the original checkout revision and logged operator image digest with
-the current checkout and installer image reference. Cite verified values in
-`evidence`; say when the image's source revision or digest is unavailable.
+
+Search the full job log for `Image ID:`. In the operator pod's `manager`
+section, match the `Image:` line to the operator and copy the full
+`Image ID:` value (`repository@sha256:…`) into `evidence`. Ignore the
+`Container ID:` and other containers' images. Compare the logged image and
+checkout revision with the installer image and current checkout. Report
+any missing or ambiguous digest or source revision. A tag alone proves neither.
+
 Before proposing a fix, read the unit tests for the affected behavior and cite
 the relevant test in `evidence`. If a test or example violates a rule the unit
 tests deliberately enforce, classify it as `test_bug` and explain how to
