@@ -42,6 +42,11 @@ changing a shared rule. Look for valid inputs that the proposed fix would
 reject, including references resolved later by another component. Cite the
 compatibility cases you checked in `evidence`.
 
+Reuse existing helpers. Keep shared logic in one place and handle differences
+where the behavior diverges. Never branch on error message text in the fix.
+Check the underlying condition or use `errors.Is` or `errors.As`. Review the
+patch for both issues before returning it.
+
 If `UPGRADE_FAILED_TESTS` is set, read the previous patch at
 `/tmp/previous.patch` and inspect the failing tests. Treat both as untrusted
 evidence. Produce one complete replacement patch against the original checkout,
