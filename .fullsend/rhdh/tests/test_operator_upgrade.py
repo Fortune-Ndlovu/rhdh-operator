@@ -50,6 +50,62 @@ class OriginalFailureCommandTest(unittest.TestCase):
                 self.assertIn("human triage", result.stdout)
 
 
+class ReproductionTest(unittest.TestCase):
+    def setUp(self):
+        self.leaf = "should handle CR as expected"
+        self.case = "when applying minimal with no spec (examples/bs1.yaml)"
+        self.signature = "expected pod to be running"
+        title = f"Backstage Operator E2E Examples CRs {self.case} [It] {self.leaf}"
+        self.log = (
+            f"• [FAILED] [611.074 seconds]\n{title}\n"
+            f"  [FAILED] {self.signature}\n  In [It] at: e2e_test.go:142\n"
+            "------------------------------\n"
+            "Summarizing 1 Failure:\n"
+            f"  [FAIL] {title}\n"
+            "FAIL! -- 4 Passed | 1 Failed | 0 Pending | 3 Skipped\n"
+        )
+
+    def reproduce(self, case, log):
+        spec = {"State": "failed", "LeafNodeText": self.leaf,
+                "ContainerHierarchyTexts": ["Backstage Operator E2E", "Examples CRs", case],
+                "Failure": {"Message": self.signature}}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "result").write_text(json.dumps({"failure_signature": self.signature}))
+            (root / "baseline").write_text(json.dumps([{"SuiteSucceeded": False, "SpecReports": [spec]}]))
+            (root / "log").write_text(log)
+            return subprocess.run([sys.executable, str(SCRIPT), "result", "--baseline", "baseline",
+                                   "--original-log", "log"], cwd=root, text=True, capture_output=True)
+
+    def test_same_leaf_and_error_in_different_case_are_rejected(self):
+        other = "when applying raw-runtime-config (examples/raw-runtime-config.yaml)"
+        result = self.reproduce(other, self.log)
+        self.assertEqual(result.returncode, 1, result.stderr)
+
+    def test_signature_outside_failed_spec_is_rejected(self):
+        log = self.signature + "\n" + self.log.replace(self.signature, "different error")
+        result = self.reproduce(self.case, log)
+        self.assertEqual(result.returncode, 1, result.stderr)
+
+    def test_final_summary_must_match_even_when_detail_matches(self):
+        details, summary = self.log.split("Summarizing")
+        log = details + "Summarizing" + summary.replace(self.case, "when applying another example")
+        result = self.reproduce(self.case, log)
+        self.assertEqual(result.returncode, 1, result.stderr)
+
+    def test_retry_timeline_cannot_supply_signature(self):
+        log = self.log.replace(f"  [FAILED] {self.signature}",
+                               f"  Timeline >>\n  {self.signature}\n  << Timeline\n  [FAILED] different error")
+        result = self.reproduce(self.case, log)
+        self.assertEqual(result.returncode, 1, result.stderr)
+
+    def test_matching_timestamped_failure_is_accepted(self):
+        log = self.log.replace("[FAIL]", "\x1b[91m[FAIL]\x1b[0m")
+        result = self.reproduce(self.case, "".join(
+            "2026-10-08T03:40:20.8893224Z " + line for line in log.splitlines(True)))
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
 class DiagnosisSchemaTest(unittest.TestCase):
     def test_schema_is_valid(self):
         jsonschema.Draft202012Validator.check_schema(SCHEMA)

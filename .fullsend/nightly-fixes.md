@@ -33,6 +33,27 @@ builds, or clusters run. The validation script repeats this check before buildin
 This deliberately limits regular nightly support; it does not focus or skip tests
 to turn a multi-failure run into a fix candidate.
 
+## Verify the pilot in Parasol
+
+1. Enable diagnosis first and leave `FULLSEND_OPERATOR_UPGRADE_FIX_ENABLED`
+   unset or false. Confirm Actions and both nightly workflows are enabled.
+2. Dispatch **Fullsend nightly upgrade fixes** on the default branch with
+   `failed_run_id=37719916746` while its job log is available. The five failed
+   specs should produce a human handoff before diagnosis. If the log has expired,
+   use a recent same-repository nightly with multiple failed E2E specs.
+3. For a full run, use a real single-spec operator regression or an isolated
+   pilot repository with its own configured Actions and Fullsend access. The
+   regular nightly deploys the image in `dist/rhdh/install.yaml`. For a fixture,
+   build and publish a test image from the matching regression source and
+   reference it in the isolated repository's default-branch installer. Avoid
+   introducing a regression on shared main. For the upgrade path to main,
+   ensure the pilot also has `release-2.1` with a usable installer and image.
+4. Dispatch the nightly on the default branch. Confirm automatic diagnosis
+   selects the failed E2E job. Enable the fix variable and replay that run ID
+   once. Check that the baseline matches the final failed spec's full Ginkgo
+   hierarchy and error, the same suite passes with the fix, and a draft PR
+   links to both jobs. A missing or ambiguous match must stop publication.
+
 ## What remains local
 
 GitHub's `github-script` action selects failed jobs through its paginated Actions

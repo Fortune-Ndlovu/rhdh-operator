@@ -92,8 +92,11 @@ class ValidationFlowTest(unittest.TestCase):
         result.write_text(json.dumps({"classification": "operator_regression",
                                       "failure_signature": "distinctive failure message"}), encoding="utf-8")
         original = self.root / "original.log"
-        original.write_text("preserves existing instances during upgrade\ndistinctive failure message\n"
-                            "Summarizing 1 Failure:\n"
+        title = "Operator upgrade with existing instances [It] preserves existing instances during upgrade"
+        original.write_text(f"• [FAILED] [10.000 seconds]\n{title}\n"
+                            "  [FAILED] distinctive failure message\n  In [It] at: upgrade.go:97\n"
+                            "------------------------------\n"
+                            f"Summarizing 1 Failure:\n  [FAIL] {title}\n"
                             "FAIL! -- 0 Passed | 1 Failed | 0 Pending | 0 Skipped\n", encoding="utf-8")
         self.env = dict(os.environ, PATH=f"{bindir}:{os.environ['PATH']}", GITHUB_ACTIONS="true",
                         GITHUB_RUN_ID="101", GITHUB_REPOSITORY="org/repo", RUNNER_TEMP=str(self.root),

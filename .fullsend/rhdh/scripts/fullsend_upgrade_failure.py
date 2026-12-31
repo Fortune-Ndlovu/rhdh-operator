@@ -44,7 +44,7 @@ def validate_patch(patch, repo):
     subprocess.run(["git", "-C", str(root), "apply", "--check", "--", str(patch)], check=True)
 
 
-def original_failed_spec_count(log):
+def original_failure_summary(log):
     text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", log)
     text = re.sub(r"(?m)^\d{4}-\d{2}-\d{2}T[\d:.]+Z[ \t]?", "", text)
     summaries = list(re.finditer(r"^Summarizing ([1-9][0-9]*) Failures?:[ \t]*$", text, re.MULTILINE))
@@ -56,7 +56,26 @@ def original_failed_spec_count(log):
             or summaries[-1].end() > results[-1].start()
             or summaries[-1].group(1) != results[-1].group(2)):
         raise ValueError("original job has no consistent final Ginkgo failure count")
-    return int(summaries[-1].group(1))
+    summary = summaries[-1]
+    return int(summary.group(1)), text[:summary.start()], text[summary.end():results[-1].start()]
+
+
+def matches_original_failure(log, title, signature):
+    count, details, summary = original_failure_summary(log)
+    failures = re.findall(r"^ *\[FAIL\] (.+)$", summary, re.MULTILINE)
+    if count != 1 or failures != [title]:
+        return False
+
+    # Ginkgo prints the error in the detailed report, before the final summary.
+    # Exclude retry timelines and output from other specs and earlier suites.
+    details = details.rsplit("Running Suite:", 1)[-1]
+    blocks = [block for block in re.split(r"(?m)^-{30}$", details)
+              if re.search(r"(?m)^.*\[FAILED\] \[[0-9.]+ seconds\]\n" + re.escape(title) + r"$", block)]
+    if len(blocks) != 1:
+        return False
+    report = blocks[0].rsplit("<< Timeline", 1)[-1]
+    messages = re.findall(r"^  \[FAILED\] (?!in \[)(.*?)^  In \[It\] at:", report, re.MULTILINE | re.DOTALL)
+    return len(messages) == 1 and signature in messages[0]
 
 
 def validate_signature(signature):
@@ -81,8 +100,11 @@ def reproduced_spec(signature, report, original_log):
         raise ValueError("baseline needs exactly one identifiable failed spec")
     spec = failed[0]
     leaf = spec.get("LeafNodeText", "")
-    if (signature not in spec.get("Failure", {}).get("Message", "")
-            or not isinstance(leaf, str) or len(leaf.strip()) < 12 or leaf not in original_log):
+    containers = spec.get("ContainerHierarchyTexts")
+    if (not isinstance(containers, list) or not containers or not all(isinstance(c, str) for c in containers)
+            or signature not in spec.get("Failure", {}).get("Message", "")
+            or not isinstance(leaf, str) or len(leaf.strip()) < 12
+            or not matches_original_failure(original_log, " ".join([*containers, "[It]", leaf]), signature)):
         raise ValueError("baseline failure message/spec differs from the original job")
     return spec
 
@@ -123,7 +145,7 @@ if __name__ == "__main__":
             if args.result or args.baseline or args.original_log or args.candidate:
                 parser.error("--preflight-log cannot be combined with result validation")
             try:
-                count = original_failed_spec_count(Path(args.preflight_log).read_text(encoding="utf-8"))
+                count, _, _ = original_failure_summary(Path(args.preflight_log).read_text(encoding="utf-8"))
             except ValueError:
                 print("Original E2E job has no reliable failure count; hand off for human triage.")
                 sys.exit(2)
