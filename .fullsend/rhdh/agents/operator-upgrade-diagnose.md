@@ -15,8 +15,9 @@ The checked-out repository is
 the selected target branch, not necessarily the revision or image used in the
 original run. Do not assume mutable image tags or branch heads are unchanged.
 
-Read the GitHub Actions job log using `gh api` for
-`repos/$REPO_FULL_NAME/actions/jobs/$UPGRADE_JOB_ID/logs`. Use the run and job
+Download the job log to a file with
+`gh api --allow-escape-sequences "repos/$REPO_FULL_NAME/actions/jobs/$UPGRADE_JOB_ID/logs" > /tmp/nightly.log`.
+Strip terminal escape sequences before displaying excerpts. Use the run and job
 URLs as evidence. Verify that logs correspond to the selected job and attempt;
 if logs are unavailable, incomplete, stale, or ambiguous, report `needs_human`.
 The pilot supports exactly one identifiable failed spec. If multiple specs

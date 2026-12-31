@@ -28,6 +28,10 @@ class OriginalFailureCommandTest(unittest.TestCase):
     def test_timestamped_coloured_single_failure_is_eligible(self):
         result = self.run_preflight(
             "2026-10-08T03:00:00.0000000Z SUCCESS! -- 5 Passed | 0 Failed | 0 Pending | 0 Skipped\n"
+            "2026-10-08T03:40:20.0000000Z • [FAILED] [10.000 seconds]\n"
+            "2026-10-08T03:40:20.0000001Z Backstage Operator E2E [It] should handle CR as expected\n"
+            "2026-10-08T03:40:20.0000002Z   [FAILED] expected pod to be running\n"
+            "2026-10-08T03:40:20.0000003Z   In [It] at: e2e_test.go:142\n"
             "2026-10-08T03:40:20.8892002Z \x1b[91mSummarizing 1 Failure:\x1b[0m\n"
             "2026-10-08T03:40:20.8893224Z   [FAIL] Backstage Operator E2E [It] should handle CR as expected\n"
             "2026-10-08T03:40:20.8903037Z \x1b[91mFAIL!\x1b[0m -- 0 Passed | 1 Failed | 0 Pending | 3 Skipped\n"

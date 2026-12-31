@@ -44,7 +44,7 @@ def validate_patch(patch, repo):
     subprocess.run(["git", "-C", str(root), "apply", "--check", "--", str(patch)], check=True)
 
 
-def original_failure_summary(log):
+def original_failure(log):
     text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", log)
     text = re.sub(r"(?m)^\d{4}-\d{2}-\d{2}T[\d:.]+Z[ \t]?", "", text)
     summaries = list(re.finditer(r"^Summarizing ([1-9][0-9]*) Failures?:[ \t]*$", text, re.MULTILINE))
@@ -55,27 +55,28 @@ def original_failure_summary(log):
     if (not summaries or not results or results[-1].group(1) != "FAIL!"
             or summaries[-1].end() > results[-1].start()
             or summaries[-1].group(1) != results[-1].group(2)):
-        raise ValueError("original job has no consistent final Ginkgo failure count")
+        raise ValueError("Original E2E job has no reliable failure count")
     summary = summaries[-1]
-    return int(summary.group(1)), text[:summary.start()], text[summary.end():results[-1].start()]
-
-
-def matches_original_failure(log, title, signature):
-    count, details, summary = original_failure_summary(log)
-    failures = re.findall(r"^ *\[FAIL\] (.+)$", summary, re.MULTILINE)
-    if count != 1 or failures != [title]:
-        return False
+    count = int(summary.group(1))
+    if count != 1:
+        raise ValueError(f"Original E2E job has {count} failed specs; exactly one is supported")
+    failures = re.findall(r"^ *\[FAIL\] (.+)$", text[summary.end():results[-1].start()], re.MULTILINE)
+    if len(failures) != 1 or " [It] " not in failures[0]:
+        raise ValueError("Expected one failure inside a Ginkgo [It] test")
+    title = failures[0]
 
     # Ginkgo prints the error in the detailed report, before the final summary.
     # Exclude retry timelines and output from other specs and earlier suites.
-    details = details.rsplit("Running Suite:", 1)[-1]
+    details = text[:summary.start()].rsplit("Running Suite:", 1)[-1]
     blocks = [block for block in re.split(r"(?m)^-{30}$", details)
               if re.search(r"(?m)^.*\[FAILED\] \[[0-9.]+ seconds\]\n" + re.escape(title) + r"$", block)]
     if len(blocks) != 1:
-        return False
+        raise ValueError("Missing or ambiguous Ginkgo failure details")
     report = blocks[0].rsplit("<< Timeline", 1)[-1]
     messages = re.findall(r"^  \[FAILED\] (?!in \[)(.*?)^  In \[It\] at:", report, re.MULTILINE | re.DOTALL)
-    return len(messages) == 1 and signature in messages[0]
+    if len(messages) != 1:
+        raise ValueError("Expected one error message from the failed [It] test")
+    return title, messages[0]
 
 
 def validate_signature(signature):
@@ -88,7 +89,7 @@ def validate_signature(signature):
         raise ValueError("suite/status headings are not error signatures")
 
 
-def reproduced_spec(signature, report, original_log):
+def reproduced_spec(signature, report, title):
     if not isinstance(report, list) or len(report) != 1:
         raise ValueError("expected one Ginkgo suite report")
     suite = report[0]
@@ -104,7 +105,7 @@ def reproduced_spec(signature, report, original_log):
     if (not isinstance(containers, list) or not containers or not all(isinstance(c, str) for c in containers)
             or signature not in spec.get("Failure", {}).get("Message", "")
             or not isinstance(leaf, str) or len(leaf.strip()) < 12
-            or not matches_original_failure(original_log, " ".join([*containers, "[It]", leaf]), signature)):
+            or " ".join([*containers, "[It]", leaf]) != title):
         raise ValueError("baseline failure message/spec differs from the original job")
     return spec
 
@@ -145,23 +146,21 @@ if __name__ == "__main__":
             if args.result or args.baseline or args.original_log or args.candidate:
                 parser.error("--preflight-log cannot be combined with result validation")
             try:
-                count, _, _ = original_failure_summary(Path(args.preflight_log).read_text(encoding="utf-8"))
-            except ValueError:
-                print("Original E2E job has no reliable failure count; hand off for human triage.")
-                sys.exit(2)
-            if count != 1:
-                print(f"Original E2E job has {count} failed specs; exactly one is supported. "
-                      "Hand off for human triage.")
+                original_failure(Path(args.preflight_log).read_text(encoding="utf-8"))
+            except ValueError as exc:
+                print(f"{exc}. Hand off for human triage.")
                 sys.exit(2)
             print("Original E2E job has one identifiable failed spec")
             sys.exit(0)
-        if not args.result:
-            parser.error("result or --preflight-log is required")
-        result = json.loads(Path(args.result).read_text(encoding="utf-8"))
-        validate_signature(result["failure_signature"])
+        if not args.result or not args.original_log or (args.candidate and not args.baseline):
+            parser.error("result and --original-log are required; --candidate requires --baseline")
+        signature = json.loads(Path(args.result).read_text(encoding="utf-8"))["failure_signature"]
+        validate_signature(signature)
+        title, message = original_failure(Path(args.original_log).read_text(encoding="utf-8"))
+        if signature not in message:
+            raise ValueError("signature missing from the original failure message")
         if args.baseline:
-            spec = reproduced_spec(result["failure_signature"], json.loads(Path(args.baseline).read_text()),
-                                   Path(args.original_log).read_text())
+            spec = reproduced_spec(signature, json.loads(Path(args.baseline).read_text()), title)
             if args.candidate:
                 check_candidate(spec, json.loads(Path(args.candidate).read_text()))
     except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as exc:

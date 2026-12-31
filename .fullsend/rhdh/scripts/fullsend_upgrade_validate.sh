@@ -13,15 +13,16 @@ done < <(compgen -e)
 
 : "${GITHUB_ACTIONS:?}" "${GITHUB_RUN_ID:?}" "${GITHUB_REPOSITORY:?}"
 : "${RUNNER_TEMP:?}" "${CONTROL_DIR:?}" "${BASELINE_DIR:?}" "${CANDIDATE_DIR:?}"
-: "${CANDIDATE_PATCH:?}" "${RESULT_FILE:?}" "${ORIGINAL_LOG:?}" "${VALIDATED_DIR:?}"
+: "${CANDIDATE_PATCH:?}" "${RESULT_FILE:?}" "${ORIGINAL_LOG:?}"
 : "${UPGRADE_RUN_ID:?}" "${UPGRADE_RUN_ATTEMPT:?}" "${UPGRADE_JOB_ID:?}"
 : "${UPGRADE_FROM_BRANCH:?}" "${UPGRADE_TO_BRANCH:?}" "${SOURCE_SHA:?}" "${FAILURE_SUITE:?}"
 [[ "${GITHUB_ACTIONS}" == true && "${SOURCE_SHA}" =~ ^[0-9a-f]{40}$ ]]
 [[ "${GITHUB_RUN_ID}" =~ ^[0-9]+$ && "${UPGRADE_JOB_ID}" =~ ^[0-9]+$ ]]
 [[ "${FAILURE_SUITE}" == upgrade || "${FAILURE_SUITE}" == nightly_e2e ]]
 
-# Match the pilot's single-spec baseline gate before any build or cluster work.
-python3 "${CONTROL_DIR}/.fullsend/rhdh/scripts/fullsend_upgrade_failure.py" --preflight-log "${ORIGINAL_LOG}"
+validator="${CONTROL_DIR}/.fullsend/rhdh/scripts/fullsend_upgrade_failure.py"
+evidence=("${RESULT_FILE}" --original-log "${ORIGINAL_LOG}")
+python3 "${validator}" "${evidence[@]}"
 
 # This runner must not use its inherited kubeconfig or a shared cluster.
 export KUBECONFIG="${RUNNER_TEMP}/fullsend-upgrade.kubeconfig"
@@ -42,11 +43,6 @@ candidate_sha=$(git -C "${CANDIDATE_DIR}" rev-parse HEAD)
 [[ "${baseline_sha}" =~ ^[0-9a-f]{40}$ && "${baseline_sha}" == "${candidate_sha}" ]]
 patch_sha=$(sha256sum "${CANDIDATE_PATCH}" | cut -d' ' -f1)
 result_sha=$(sha256sum "${RESULT_FILE}" | cut -d' ' -f1)
-signature=$(python3 -c 'import json,sys; x=json.load(open(sys.argv[1])); print(x["failure_signature"])' "${RESULT_FILE}")
-python3 "${CONTROL_DIR}/.fullsend/rhdh/scripts/fullsend_upgrade_failure.py" "${RESULT_FILE}"
-[[ ${#signature} -ge 12 && ${#signature} -le 300 && "${signature}" != *$'\n'* ]]
-grep -Fq -- "${signature}" "${ORIGINAL_LOG}" || { echo 'Original log does not contain the failure signature'; exit 1; }
-
 source_manifest=""
 if [[ "${FAILURE_SUITE}" == upgrade ]]; then
   source_url="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${SOURCE_SHA}/dist/rhdh/install.yaml"
@@ -128,26 +124,16 @@ candidate_image="localhost/rhdh-operator:fullsend-candidate-${GITHUB_RUN_ID}-${U
   make image-build build-installer PROFILE=rhdh IMG="${baseline_image}")
 start_cluster
 kind load docker-image --name "${cluster}" "${baseline_image}"
-set +e
-run_test "${BASELINE_DIR}" "${BASELINE_DIR}" "${baseline_image}" "${RUNNER_TEMP}/upgrade-baseline.json" >"${RUNNER_TEMP}/upgrade-baseline.log" 2>&1
-baseline_status=$?
-set -e
-expected_failure='[FAIL]'
-if [[ "${FAILURE_SUITE}" == upgrade ]]; then
-  expected_failure='[FAIL] Operator upgrade with existing instances'
-fi
-python3 "${CONTROL_DIR}/.fullsend/rhdh/scripts/fullsend_upgrade_failure.py" "${RESULT_FILE}" \
-  --baseline "${RUNNER_TEMP}/upgrade-baseline.json" --original-log "${ORIGINAL_LOG}"
-if [[ "${baseline_status}" -eq 0 ]] || \
-   ! grep -Fq "${expected_failure}" "${RUNNER_TEMP}/upgrade-baseline.log" || \
-   ! grep -Fq -- "${signature}" "${RUNNER_TEMP}/upgrade-baseline.log"; then
-  echo 'Baseline did not reproduce the same E2E failure; hand off without a PR.'
+if run_test "${BASELINE_DIR}" "${BASELINE_DIR}" "${baseline_image}" "${RUNNER_TEMP}/upgrade-baseline.json" >"${RUNNER_TEMP}/upgrade-baseline.log" 2>&1; then
+  echo 'Baseline passed; no failure to reproduce.'
   exit 1
 fi
+evidence+=(--baseline "${RUNNER_TEMP}/upgrade-baseline.json")
+python3 "${validator}" "${evidence[@]}"
 
 kind delete cluster --name "${cluster}"
 created=false
-python3 "${CONTROL_DIR}/.fullsend/rhdh/scripts/fullsend_upgrade_failure.py" --repo "${CANDIDATE_DIR}" --patch "${CANDIDATE_PATCH}"
+python3 "${validator}" --repo "${CANDIDATE_DIR}" --patch "${CANDIDATE_PATCH}"
 git -C "${CANDIDATE_DIR}" apply -- "${CANDIDATE_PATCH}"
 (cd "${CANDIDATE_DIR}" && env -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STATE \
   -u GITHUB_STEP_SUMMARY -u GH_TOKEN -u GITHUB_TOKEN CONTAINER_ENGINE=docker \
@@ -156,16 +142,7 @@ start_cluster
 kind load docker-image --name "${cluster}" "${candidate_image}"
 # Use the unchanged baseline test checkout, not candidate-controlled test code.
 run_test "${BASELINE_DIR}" "${CANDIDATE_DIR}" "${candidate_image}" "${RUNNER_TEMP}/upgrade-candidate.json" >"${RUNNER_TEMP}/upgrade-candidate.log" 2>&1
-if ! grep -Eq 'SUCCESS! -- [1-9][0-9]* Passed \| 0 Failed \| 0 Pending' "${RUNNER_TEMP}/upgrade-candidate.log"; then
-  echo 'Candidate did not produce an executed, passing E2E spec; hand off without a PR.'
-  exit 1
-fi
-python3 "${CONTROL_DIR}/.fullsend/rhdh/scripts/fullsend_upgrade_failure.py" "${RESULT_FILE}" \
-  --baseline "${RUNNER_TEMP}/upgrade-baseline.json" --original-log "${ORIGINAL_LOG}" \
-  --candidate "${RUNNER_TEMP}/upgrade-candidate.json"
+python3 "${validator}" "${evidence[@]}" --candidate "${RUNNER_TEMP}/upgrade-candidate.json"
 [[ "$(sha256sum "${CANDIDATE_PATCH}" | cut -d' ' -f1)" == "${patch_sha}" ]]
 [[ "$(sha256sum "${RESULT_FILE}" | cut -d' ' -f1)" == "${result_sha}" ]]
-mkdir -p "${VALIDATED_DIR}"
-cp "${CANDIDATE_PATCH}" "${VALIDATED_DIR}/candidate.patch"
-cp "${RESULT_FILE}" "${VALIDATED_DIR}/agent-result.json"
 echo 'Baseline reproduced; candidate passed the selected E2E test.'

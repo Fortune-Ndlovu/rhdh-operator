@@ -1,94 +1,44 @@
 # Fullsend nightly fixes
 
-The pilot handles eligible failed `Nightly checks` and `Nightly checks (Upgrade)`
-runs. It publishes a draft fix PR only after reproducing the baseline failure,
-validating the candidate, and scanning the proposed output for secrets.
+Fullsend investigates failed E2E tests from this repository's `Nightly checks`
+and `Nightly checks (Upgrade)` workflows. It opens a draft PR against the default
+branch only if it reproduces the same failure and the full suite passes with the
+fix. A maintainer reviews and merges the PR.
 
-## Run the pilot in GitHub Actions
+## Enable after merge
 
-`fullsend-nightly-upgrade.yaml` listens for completed `Nightly checks` and
-`Nightly checks (Upgrade)` runs in the same repository. Successful or cancelled
-runs do not start diagnosis. A failed run automatically proceeds through job
-selection, diagnosis, validation, and draft publication when eligible; no
-per-run maintainer approval is required. A human reviews and merges the PR.
+1. Allow GitHub Actions to create pull requests and enable both nightly workflows.
+2. In Settings → Secrets and variables → Actions, confirm that the secrets
+   `FULLSEND_GCP_WIF_PROVIDER` and `FULLSEND_GCP_PROJECT_ID` are available.
+3. Under Variables, set `FULLSEND_OPERATOR_UPGRADE_ENABLED` and
+   `FULLSEND_OPERATOR_UPGRADE_FIX_ENABLED` to `true`.
 
-The workflow must be available on the default branch. For troubleshooting,
-it can also be dispatched manually with `failed_run_id` set to a completed
-failed nightly run from this repository. Parasol does not receive upstream's
-completion events; each repository listens to its own nightlies.
+## Test the pilot
 
-Set `FULLSEND_OPERATOR_UPGRADE_ENABLED=true` to enable diagnosis. Both that
-variable and `FULLSEND_OPERATOR_UPGRADE_FIX_ENABLED=true` must be set for
-validation and draft publication. Only default-branch targets can be published;
-other targets and non-fixable diagnoses require human triage.
+1. Run **Nightly checks** on `main`. If one E2E test fails, check that
+   **Fullsend nightly upgrade fixes** starts automatically. For a fixable
+   operator bug, verify the draft PR links to the failed job and validation run.
+2. To replay a failure, open **Fullsend nightly upgrade fixes → Run workflow**
+   on `main`. Enter the failed nightly run ID as `failed_run_id`. Use a run
+   with multiple E2E failures to verify that Fullsend stops before diagnosis.
 
-Jira integration is deferred until an approved automation account is available.
-The pilot does not search, create, or link Jira issues and needs no Jira secrets.
-Generated PRs link directly to the failed nightly job and the validation run.
+For a controlled failure, use an isolated repository with Fullsend configured.
+The nightly deploys the image in `dist/rhdh/install.yaml`. Build and publish
+an image from the matching test source and update the installer there.
+The upgrade to `main` also needs a working `release-2.1` branch and image.
 
-Before diagnosis, the workflow checks that the selected job's final Ginkgo
-failure summary and result agree on exactly one failed spec. Multiple failures,
-missing summaries, or conflicting counts require human triage before the agent,
-builds, or clusters run. The validation script repeats this check before building.
-This deliberately limits regular nightly support; it does not focus or skip tests
-to turn a multi-failure run into a fix candidate.
+## When to investigate manually
 
-## Verify the pilot in Parasol
+Multiple failures, setup failures and incomplete Ginkgo reports need human
+review. Only a single failure inside an `[It]` test reaches diagnosis.
+Release targets, an unconfirmed regression or a failed validation stop automatic
+publication. If the base branch moves or a proposed branch already exists,
+check the run summary and branch before retrying.
 
-1. Enable diagnosis first and leave `FULLSEND_OPERATOR_UPGRADE_FIX_ENABLED`
-   unset or false. Confirm Actions and both nightly workflows are enabled.
-2. Dispatch **Fullsend nightly upgrade fixes** on the default branch with
-   `failed_run_id=37719916746` while its job log is available. The five failed
-   specs should produce a human handoff before diagnosis. If the log has expired,
-   use a recent same-repository nightly with multiple failed E2E specs.
-3. For a full run, use a real single-spec operator regression or an isolated
-   pilot repository with its own configured Actions and Fullsend access. The
-   regular nightly deploys the image in `dist/rhdh/install.yaml`. For a fixture,
-   build and publish a test image from the matching regression source and
-   reference it in the isolated repository's default-branch installer. Avoid
-   introducing a regression on shared main. For the upgrade path to main,
-   ensure the pilot also has `release-2.1` with a usable installer and image.
-4. Dispatch the nightly on the default branch. Confirm automatic diagnosis
-   selects the failed E2E job. Enable the fix variable and replay that run ID
-   once. Check that the baseline matches the final failed spec's full Ginkgo
-   hierarchy and error, the same suite passes with the fix, and a draft PR
-   links to both jobs. A missing or ambiguous match must stop publication.
-
-## What remains local
-
-GitHub's `github-script` action selects failed jobs through its paginated Actions
-client. Fullsend uses its pinned shared JSON Schema validator for all diagnoses,
-including human handoffs. Each job gets one agent attempt: malformed output stops
-the run rather than starting another attempt. The workflow accepts only that
-single output directory, so no iteration recorder or custom extractor is needed.
-
-Only two operator-specific scripts remain in `rhdh/scripts/`: the patch/Ginkgo
-evidence checks and the baseline/candidate Kind test runner. The workflow uses
-standard `git` and `gh pr create --draft` commands to publish. There is no local
-discovery or publication helper, custom result validator, or lifecycle framework.
-
-Job dependencies, same-run artifacts, and hashes bind the validated patch and
-diagnosis to publication; there is no second validation-metadata format. Only the
-scanned patch and diagnosis are transferred. Raw validation logs stay on the
-disposable runner and are not uploaded; the custom log redactor has been removed.
-
-Publication serializes remote branch and PR updates across source runs. Existing
-branches or PRs stop publication without changes, including after a partially
-completed push. A maintainer must handle those retries. A moved base also stops
-publication; the workflow never force-pushes or automatically rebases a tested patch.
-
-## Test locally
-
-For local agent rehearsals, use the separately installed `fullsend-rehearse`
-skill from the RHDH skills collection. Rehearsal results do not replace the
-production workflow's validation and publication gates.
-
-A native pilot must still show a genuine baseline failure and a passing candidate
-with the same full E2E suite. Local fixture tests do not establish Fullsend
-runtime or draft-publication readiness.
-
-Run the pilot's regression tests with:
+## Run local tests
 
 ```bash
 python3 -m unittest discover -s .fullsend/rhdh/tests -v
 ```
+
+These tests use fixtures. A live nightly is needed to verify the full workflow.

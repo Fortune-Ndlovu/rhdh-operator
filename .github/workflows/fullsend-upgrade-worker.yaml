@@ -64,7 +64,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh api "repos/${GITHUB_REPOSITORY}/actions/jobs/${UPGRADE_JOB_ID}/logs" > "$RUNNER_TEMP/original-upgrade.log"
+          gh api --allow-escape-sequences "repos/${GITHUB_REPOSITORY}/actions/jobs/${UPGRADE_JOB_ID}/logs" > "$RUNNER_TEMP/original-upgrade.log"
           set +e
           python3 .fullsend/rhdh/scripts/fullsend_upgrade_failure.py --preflight-log "$RUNNER_TEMP/original-upgrade.log" \
             > "$RUNNER_TEMP/upgrade-preflight.txt"
@@ -192,7 +192,7 @@ jobs:
       - name: Retrieve original failed job log
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh api "repos/${GITHUB_REPOSITORY}/actions/jobs/${UPGRADE_JOB_ID}/logs" > "$RUNNER_TEMP/original-upgrade.log"
+        run: gh api --allow-escape-sequences "repos/${GITHUB_REPOSITORY}/actions/jobs/${UPGRADE_JOB_ID}/logs" > "$RUNNER_TEMP/original-upgrade.log"
       - name: Reproduce baseline and validate candidate
         env:
           CONTROL_DIR: ${{ github.workspace }}
@@ -201,7 +201,6 @@ jobs:
           CANDIDATE_PATCH: ${{ runner.temp }}/candidate-input/candidate.patch
           RESULT_FILE: ${{ runner.temp }}/candidate-input/agent-result.json
           ORIGINAL_LOG: ${{ runner.temp }}/original-upgrade.log
-          VALIDATED_DIR: ${{ runner.temp }}/validated
           SOURCE_SHA: ${{ needs.diagnose.outputs.source_sha }}
           NIGHTLY_REACHABILITY_TIMEOUT: ${{ vars.BACKSTAGE_OPERATOR_TESTS_APP_REACHABILITY_TIMEOUT }}
           EXPECTED_PATCH_SHA: ${{ needs.diagnose.outputs.patch_sha }}
@@ -211,13 +210,6 @@ jobs:
           [[ "$(sha256sum "$CANDIDATE_PATCH" | cut -d' ' -f1)" == "$EXPECTED_PATCH_SHA" ]]
           [[ "$(sha256sum "$RESULT_FILE" | cut -d' ' -f1)" == "$EXPECTED_RESULT_SHA" ]]
           bash .fullsend/rhdh/scripts/fullsend_upgrade_validate.sh
-      - name: Stage validated candidate
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: validated-upgrade-${{ inputs.job_id }}
-          path: ${{ runner.temp }}/validated/
-          if-no-files-found: error
-          retention-days: 2
 
   publish:
     needs: [diagnose, validate]
@@ -243,13 +235,13 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: validated-upgrade-${{ inputs.job_id }}
-          path: ${{ runner.temp }}/validated
+          name: upgrade-candidate-${{ inputs.job_id }}
+          path: ${{ runner.temp }}/candidate-input
       - name: Publish draft PR
         env:
           GH_TOKEN: ${{ github.token }}
           TARGET_REPO_DIR: ${{ github.workspace }}/target-repo
-          VERIFIED_ARTIFACT_DIR: ${{ runner.temp }}/validated
+          CANDIDATE_DIR: ${{ runner.temp }}/candidate-input
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           EXPECTED_TARGET_SHA: ${{ needs.diagnose.outputs.target_sha }}
           EXPECTED_SOURCE_SHA: ${{ needs.diagnose.outputs.source_sha }}
@@ -260,9 +252,9 @@ jobs:
           [[ "$UPGRADE_TO_BRANCH" == "$DEFAULT_BRANCH" ]]
           cd "$TARGET_REPO_DIR"
           [[ "$(git rev-parse HEAD)" == "$EXPECTED_TARGET_SHA" ]]
-          [[ "$(sha256sum "$VERIFIED_ARTIFACT_DIR/candidate.patch" | cut -d' ' -f1)" == "$EXPECTED_PATCH_SHA" ]]
-          [[ "$(sha256sum "$VERIFIED_ARTIFACT_DIR/agent-result.json" | cut -d' ' -f1)" == "$EXPECTED_RESULT_SHA" ]]
-          python3 ../.fullsend/rhdh/scripts/fullsend_upgrade_failure.py --repo . --patch "$VERIFIED_ARTIFACT_DIR/candidate.patch"
+          [[ "$(sha256sum "$CANDIDATE_DIR/candidate.patch" | cut -d' ' -f1)" == "$EXPECTED_PATCH_SHA" ]]
+          [[ "$(sha256sum "$CANDIDATE_DIR/agent-result.json" | cut -d' ' -f1)" == "$EXPECTED_RESULT_SHA" ]]
+          python3 ../.fullsend/rhdh/scripts/fullsend_upgrade_failure.py --repo . --patch "$CANDIDATE_DIR/candidate.patch"
           branch="fullsend/upgrade-${UPGRADE_RUN_ID}-${UPGRADE_RUN_ATTEMPT}-${UPGRADE_JOB_ID}"
           # Existing branches/PRs are left untouched, including after a partial publication.
           remote_branch=$(git ls-remote --heads origin "refs/heads/$branch")
@@ -270,7 +262,7 @@ jobs:
           [[ "$(gh pr list --repo "$GITHUB_REPOSITORY" --state all --head "$branch" --json number --jq length)" == 0 ]]
           [[ "$(gh api "repos/$GITHUB_REPOSITORY/branches/$DEFAULT_BRANCH" --jq .commit.sha)" == "$EXPECTED_TARGET_SHA" ]]
           git switch -c "$branch"
-          git apply --index -- "$VERIFIED_ARTIFACT_DIR/candidate.patch"
+          git apply --index -- "$CANDIDATE_DIR/candidate.patch"
           git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
             commit -m 'fix: address nightly operator failure'
           gh auth setup-git

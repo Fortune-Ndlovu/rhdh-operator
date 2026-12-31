@@ -52,13 +52,10 @@ elif name == "make" and ("test-e2e-upgrade" in args or "test-e2e" in args):
         with open(report_arg.split("=", 1)[1], "w") as stream:
             json.dump(report, stream)
     if not candidate and os.environ.get("BASELINE_PASSES") != "1":
-        print("[FAIL] Operator upgrade with existing instances")
-        print("distinctive failure message")
         sys.exit(1)
     if candidate and os.environ.get("CANDIDATE_FAILS") == "1":
         print("candidate error message\nAuthorization: Bearer sample-private-value")
         sys.exit(1)
-    print("SUCCESS! -- 1 Passed | 0 Failed | 0 Pending | 0 Skipped")
 '''
 
 
@@ -102,7 +99,7 @@ class ValidationFlowTest(unittest.TestCase):
                         GITHUB_RUN_ID="101", GITHUB_REPOSITORY="org/repo", RUNNER_TEMP=str(self.root),
                         CONTROL_DIR=str(control), BASELINE_DIR=str(self.root / "baseline"),
                         CANDIDATE_DIR=str(self.root / "candidate"), CANDIDATE_PATCH=str(self.patch),
-                        RESULT_FILE=str(result), ORIGINAL_LOG=str(original), VALIDATED_DIR=str(self.root / "validated"),
+                        RESULT_FILE=str(result), ORIGINAL_LOG=str(original),
                         UPGRADE_RUN_ID="42", UPGRADE_RUN_ATTEMPT="1", UPGRADE_JOB_ID="7",
                         UPGRADE_FROM_BRANCH="release-2.1", UPGRADE_TO_BRANCH="main", SOURCE_SHA="b" * 40,
                         FAILURE_SUITE="upgrade", TRACE_FILE=str(self.root / "tests-run.txt"))
@@ -111,12 +108,9 @@ class ValidationFlowTest(unittest.TestCase):
         return subprocess.run(["bash", str(SCRIPT_DIR / "fullsend_upgrade_validate.sh")],
                               env=dict(self.env, **env), capture_output=True, text=True, timeout=30)
 
-    def test_reproduced_then_passed_stages_only_the_tested_candidate(self):
+    def test_baseline_and_candidate_use_the_same_unmodified_tests(self):
         result = self.run_validation()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual((self.root / "validated/candidate.patch").read_bytes(), self.patch.read_bytes())
-        self.assertEqual((self.root / "validated/agent-result.json").read_bytes(), Path(self.env["RESULT_FILE"]).read_bytes())
-        self.assertEqual(sorted(p.name for p in (self.root / "validated").iterdir()), ["agent-result.json", "candidate.patch"])
         runs = (self.root / "tests-run.txt").read_text(encoding="utf-8").splitlines()
         self.assertEqual(runs[0], runs[3])  # Both runs use the unchanged test checkout.
         self.assertIn("baseline/dist/", runs[1])
@@ -137,43 +131,44 @@ class ValidationFlowTest(unittest.TestCase):
         )
         trace = self.root / "build-and-cluster-tools.log"
         result = self.run_validation(FAILURE_SUITE="nightly_e2e", TOOLS_TRACE_FILE=str(trace))
-        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-        self.assertIn("5 failed specs", result.stdout)
-        self.assertIn("human triage", result.stdout)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("5 failed specs", result.stderr)
         self.assertFalse(trace.exists(), "Preflight must stop before make or kind is invoked")
-        self.assertFalse((self.root / "validated").exists())
+
+    def test_missing_signature_stops_before_build(self):
+        log = Path(self.env["ORIGINAL_LOG"])
+        log.write_text(log.read_text().replace("distinctive failure message", "different error"))
+        trace = self.root / "tools.log"
+        result = self.run_validation(TOOLS_TRACE_FILE=str(trace))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("signature missing", result.stderr)
+        self.assertFalse(trace.exists())
 
     def test_baseline_must_fail_and_candidate_must_pass(self):
         for options in ({"BASELINE_PASSES": "1"}, {"CANDIDATE_FAILS": "1"}):
             with self.subTest(options=options):
                 result = self.run_validation(**options)
                 self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertFalse((self.root / "validated").exists())
 
-    def test_unknown_suite_cannot_write_validation(self):
+    def test_unknown_suite_is_rejected(self):
         result = self.run_validation(FAILURE_SUITE="unknown")
         self.assertNotEqual(result.returncode, 0)
-        self.assertFalse((self.root / "validated").exists())
 
     def test_skips_focus_or_retrying_the_failed_spec_cannot_pass_validation(self):
         for env in ({"CANDIDATE_SKIPS": "1"}, {"CANDIDATE_FOCUS": "1"}, {"CANDIDATE_ATTEMPTS": "2"}):
             with self.subTest(env=env):
                 result = self.run_validation(**env)
                 self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertFalse((self.root / "validated").exists())
 
     def test_suite_heading_is_not_a_failure_signature(self):
         heading = "[FAIL] Operator upgrade with existing instances"
         Path(self.env["RESULT_FILE"]).write_text(json.dumps({"classification": "operator_regression", "failure_signature": heading}))
-        Path(self.env["ORIGINAL_LOG"]).write_text(heading + "\noriginal unrelated error\n")
         result = self.run_validation()
         self.assertNotEqual(result.returncode, 0)
-        self.assertFalse((self.root / "validated").exists())
 
-    def test_signature_in_output_but_not_failure_message_is_rejected(self):
+    def test_different_baseline_failure_message_is_rejected(self):
         result = self.run_validation(REPORTED_ERROR="a different underlying error")
         self.assertNotEqual(result.returncode, 0)
-        self.assertFalse((self.root / "validated").exists())
 
     def test_validation_does_not_inherit_runner_credentials(self):
         result = self.run_validation(GH_TOKEN="dummy-private-value", GOOGLE_APPLICATION_CREDENTIALS="/unused/credentials")
@@ -186,7 +181,6 @@ class ValidationFlowTest(unittest.TestCase):
         self.assertTrue(log.is_file())
         self.assertIn("candidate error message", log.read_text())
         self.assertNotIn("sample-private-value", result.stdout + result.stderr)
-        self.assertFalse((self.root / "validated").exists())
         self.assertFalse((self.root / "upgrade-diagnostics").exists())
 
 

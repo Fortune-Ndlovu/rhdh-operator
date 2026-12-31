@@ -127,7 +127,7 @@ class WorkflowStepTest(unittest.TestCase):
                         GITHUB_REPOSITORY="org/repo", GITHUB_RUN_ID="101", UPGRADE_RUN_ID="42", UPGRADE_RUN_ATTEMPT="2",
                         UPGRADE_JOB_ID="7", UPGRADE_FROM_BRANCH="release-2.1", UPGRADE_TO_BRANCH="main",
                         DEFAULT_BRANCH="main", FAILURE_SUITE="upgrade", TARGET_REPO_DIR=str(self.repo),
-                        VERIFIED_ARTIFACT_DIR=str(self.root / "validated"))
+                        CANDIDATE_DIR=str(self.root / "candidate-input"))
         self.git("init", "-q", "-b", "main")
         self.git("add", ".")
         self.git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "baseline")
@@ -154,11 +154,15 @@ class WorkflowStepTest(unittest.TestCase):
             "summary": "Failure", "evidence": ["Job log"], "failure_signature": "a distinctive error message"}))
         return output
 
-    def test_original_failure_gate_stops_before_diagnosis_for_multiple_or_unknown_failures(self):
-        self.tool("gh", '#!/bin/sh\ncat "$RUNNER_TEMP/original.log"\n')
-        for count, expected in ((1, "true"), (5, "false"), (None, "false")):
+    def test_only_single_it_failures_reach_diagnosis(self):
+        self.tool("gh", '#!/bin/sh\n[ "$2" = "--allow-escape-sequences" ] || exit 1\ncat "$RUNNER_TEMP/original.log"\n')
+        single = ("• [FAILED] [10.000 seconds]\nOperator [It] reconciles instances\n"
+                  "  [FAILED] expected pod to be running\n  In [It] at: example.go:42\n"
+                  "Summarizing 1 Failure:\n  [FAIL] Operator [It] reconciles instances\n"
+                  "FAIL! -- 0 Passed | 1 Failed | 0 Pending\n")
+        for text, expected in ((single, "true"), (single.replace("[It]", "[BeforeEach]"), "false"),
+                               (single.replace("1 Fail", "5 Fail"), "false"), ("unknown", "false")):
             (self.root / "step-output").unlink(missing_ok=True)
-            text = f"Summarizing {count} Failures:\nFAIL! -- 0 Passed | {count} Failed | 0 Pending\n" if count else "unknown\n"
             (self.root / "original.log").write_text(text)
             result = self.run_step("Check original E2E failure")
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -201,7 +205,7 @@ class WorkflowStepTest(unittest.TestCase):
         self.assertFalse((self.root / "candidate").exists())
 
     def publication(self):
-        artifact = self.root / "validated"
+        artifact = self.root / "candidate-input"
         artifact.mkdir()
         (artifact / "candidate.patch").write_text(PATCH)
         (artifact / "agent-result.json").write_text('{"classification":"operator_regression"}')
@@ -269,6 +273,12 @@ elif args != ['auth', 'setup-git']:
 
 
 class WorkflowContractTest(unittest.TestCase):
+    def test_validation_and_publication_share_the_scanned_candidate(self):
+        self.assertEqual(WORKER.count("uses: actions/upload-artifact@"), 1)
+        for job in ("diagnose", "validate", "publish"):
+            section = re.split(r"^  \w+:$", WORKER.split(f"  {job}:\n", 1)[1], maxsplit=1, flags=re.M)[0]
+            self.assertIn("name: upgrade-candidate-${{ inputs.job_id }}", section)
+
     def test_native_handoff_keeps_required_gates(self):
         self.assertRegex(ENTRY, r"workflow_run:\s+workflows:\s+- Nightly checks\s+- Nightly checks \(Upgrade\)\s+types: \[completed\]")
         self.assertIn("github.event.workflow_run.conclusion == 'failure'", ENTRY)
@@ -280,6 +290,7 @@ class WorkflowContractTest(unittest.TestCase):
         for name in ("Diagnose and prepare candidate", "Extract eligible candidate"):
             self.assertIn("if: steps.preflight.outputs.supported == 'true'", step(name))
         validation = WORKER.split("  validate:\n", 1)[1].split("  publish:\n", 1)[0]
+        self.assertIn("gh api --allow-escape-sequences", validation)
         self.assertIn("needs.diagnose.outputs.eligible == 'true'", validation)
         self.assertIn("vars.FULLSEND_OPERATOR_UPGRADE_FIX_ENABLED == 'true'", validation)
         self.assertIn("inputs.to_branch == github.event.repository.default_branch", validation)
