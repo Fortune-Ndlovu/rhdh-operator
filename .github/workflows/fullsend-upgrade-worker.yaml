@@ -112,7 +112,6 @@ jobs:
         if: steps.preflight.outputs.supported == 'true'
         uses: fullsend-ai/fullsend@d11de3ea0dde5aa652110b6716c19e000c426df7 # v0.57.1
         env:
-          GH_TOKEN: ${{ github.token }}
           REPO_FULL_NAME: ${{ github.repository }}
           ANTHROPIC_VERTEX_PROJECT_ID: ${{ secrets.FULLSEND_GCP_PROJECT_ID }}
           GOOGLE_CLOUD_PROJECT: ${{ secrets.FULLSEND_GCP_PROJECT_ID }}
@@ -125,8 +124,6 @@ jobs:
           fullsend-dir: .fullsend
           target-repo: target-repo
           github_token: ${{ github.token }}
-          # Keep the workflow token's actions:read scope. The triage App token
-          # lacks Actions access and is unnecessary for this read-only agent.
           gcp_wif_provider: ${{ secrets.FULLSEND_GCP_WIF_PROVIDER }}
           gcp_project_id: ${{ secrets.FULLSEND_GCP_PROJECT_ID }}
       - name: Extract eligible candidate

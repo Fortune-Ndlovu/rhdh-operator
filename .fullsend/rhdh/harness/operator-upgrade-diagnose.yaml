@@ -10,6 +10,8 @@ timeout_minutes: 60
 input_source: external
 
 host_files:
+  - src: ${RUNNER_TEMP}/original-upgrade.log
+    dest: /tmp/nightly.log
   - src: ${RUNNER_TEMP}/upgrade-preflight.txt
     dest: /tmp/upgrade-failure.txt
   - src: ${PREVIOUS_PATCH}
@@ -29,7 +31,6 @@ validation_loop:
 
 env:
   sandbox:
-    GH_TOKEN: "${GH_TOKEN}"
     REPO_FULL_NAME: "${REPO_FULL_NAME}"
     UPGRADE_RUN_ID: "${UPGRADE_RUN_ID}"
     UPGRADE_RUN_ATTEMPT: "${UPGRADE_RUN_ATTEMPT}"

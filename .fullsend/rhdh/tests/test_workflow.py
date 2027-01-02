@@ -369,6 +369,8 @@ class WorkflowContractTest(unittest.TestCase):
         self.assertRegex(HARNESS, r"max_iterations: 1\s")
         self.assertIn("/scripts/validate-output-schema.sh#sha256=", HARNESS)
         self.assertNotIn("post_script:", HARNESS)
+        self.assertIn("src: ${RUNNER_TEMP}/original-upgrade.log\n    dest: /tmp/nightly.log", HARNESS)
+        self.assertNotIn("GH_TOKEN", HARNESS)
         for name in ("Diagnose and prepare candidate", "Extract eligible candidate"):
             self.assertIn("if: steps.preflight.outputs.supported == 'true'", step(name))
         unit_tests = WORKER.split("  unit_tests:\n", 1)[1].split("  validate:\n", 1)[0]
