@@ -146,11 +146,11 @@ if __name__ == "__main__":
             if args.result or args.baseline or args.original_log or args.candidate:
                 parser.error("--preflight-log cannot be combined with result validation")
             try:
-                original_failure(Path(args.preflight_log).read_text(encoding="utf-8"))
+                _, message = original_failure(Path(args.preflight_log).read_text(encoding="utf-8"))
             except ValueError as exc:
                 print(f"{exc}. Hand off for human triage.")
                 sys.exit(2)
-            print("Original E2E job has one identifiable failed spec")
+            sys.stdout.write(message)
             sys.exit(0)
         if not args.result or not args.original_log or (args.candidate and not args.baseline):
             parser.error("result and --original-log are required; --candidate requires --baseline")

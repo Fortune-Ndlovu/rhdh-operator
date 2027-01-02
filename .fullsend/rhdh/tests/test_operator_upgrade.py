@@ -37,7 +37,7 @@ class OriginalFailureCommandTest(unittest.TestCase):
             "2026-10-08T03:40:20.8903037Z \x1b[91mFAIL!\x1b[0m -- 0 Passed | 1 Failed | 0 Pending | 3 Skipped\n"
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("one identifiable failed spec", result.stdout)
+        self.assertEqual(result.stdout, "expected pod to be running\n")
 
     def test_missing_incomplete_or_conflicting_counts_require_human_triage(self):
         for text in ("", "distinctive failure message\n",

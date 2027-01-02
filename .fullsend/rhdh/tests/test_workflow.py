@@ -157,7 +157,8 @@ class WorkflowStepTest(unittest.TestCase):
     def test_only_single_it_failures_reach_diagnosis(self):
         self.tool("gh", '#!/bin/sh\n[ "$2" = "--allow-escape-sequences" ] || exit 1\ncat "$RUNNER_TEMP/original.log"\n')
         single = ("• [FAILED] [10.000 seconds]\nOperator [It] reconciles instances\n"
-                  "  [FAILED] expected pod to be running\n  In [It] at: example.go:42\n"
+                  "  [FAILED] earlier attempt\n  << Timeline\n"
+                  "  [FAILED] expected pod to be running\n  got Pending\n  In [It] at: example.go:42\n"
                   "Summarizing 1 Failure:\n  [FAIL] Operator [It] reconciles instances\n"
                   "FAIL! -- 0 Passed | 1 Failed | 0 Pending\n")
         for text, expected in ((single, "true"), (single.replace("[It]", "[BeforeEach]"), "false"),
@@ -167,6 +168,9 @@ class WorkflowStepTest(unittest.TestCase):
             result = self.run_step("Check original E2E failure")
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual((self.root / "step-output").read_text(), f"supported={expected}\n")
+            if expected == "true":
+                self.assertEqual((self.root / "upgrade-preflight.txt").read_text(),
+                                 "expected pod to be running\n  got Pending\n")
 
     def test_single_output_is_scanned_and_staged(self):
         output = self.output()
