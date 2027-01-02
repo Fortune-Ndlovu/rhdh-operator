@@ -150,11 +150,20 @@ jobs:
           [[ -f "$output/candidate.patch" && ! -L "$output/candidate.patch" ]]
           python3 .fullsend/rhdh/scripts/fullsend_upgrade_failure.py --repo target-repo --patch "$output/candidate.patch"
           mkdir -p "$RUNNER_TEMP/candidate"
+          cp "$output/candidate.patch" "$RUNNER_TEMP/candidate/"
+          result="$RUNNER_TEMP/candidate/agent-result.json"
+          # A retry changes the fix, not the failure being reproduced.
+          if [[ -n "${UPGRADE_FAILED_TESTS:-}" ]]; then
+            jq --slurpfile first "$RUNNER_TEMP/previous/agent-result.json" \
+              '.failure_signature = $first[0].failure_signature' "$output/agent-result.json" > "$result"
+          else
+            cp "$output/agent-result.json" "$result"
+          fi
+          python3 .fullsend/rhdh/scripts/fullsend_upgrade_failure.py "$result" --original-log "$RUNNER_TEMP/original-upgrade.log"
           # Never publish a patch or result altered by the output secret scanner.
           for name in candidate.patch agent-result.json; do
-            fullsend scan output < "$output/$name" > "$RUNNER_TEMP/scanned-output"
-            cmp -s "$output/$name" "$RUNNER_TEMP/scanned-output" || { echo 'Candidate output failed secret scanning'; exit 1; }
-            cp "$output/$name" "$RUNNER_TEMP/candidate/$name"
+            fullsend scan output < "$RUNNER_TEMP/candidate/$name" > "$RUNNER_TEMP/scanned-output"
+            cmp -s "$RUNNER_TEMP/candidate/$name" "$RUNNER_TEMP/scanned-output" || { echo 'Candidate output failed secret scanning'; exit 1; }
           done
           {
             echo 'eligible=true'

@@ -19,6 +19,11 @@ HARNESS = (ROOT / ".fullsend/rhdh/harness/operator-upgrade-diagnose.yaml").read_
 PATCH = ("diff --git a/pkg/example.go b/pkg/example.go\n--- a/pkg/example.go\n"
          "+++ b/pkg/example.go\n@@ -1 +1 @@\n-old\n+new\n")
 
+SINGLE_FAILURE = ("• [FAILED] [10.000 seconds]\nOperator [It] reconciles instances\n"
+                  "  [FAILED] earlier attempt\n  << Timeline\n"
+                  "  [FAILED] a distinctive error message\n  got Pending\n  In [It] at: example.go:42\n"
+                  "Summarizing 1 Failure:\n  [FAIL] Operator [It] reconciles instances\n"
+                  "FAIL! -- 0 Passed | 1 Failed | 0 Pending\n")
 
 def step(name, workflow=WORKER):
     return re.split(r"\n(?=      - |  [\w-]+:\n)", workflow.split(f"      - name: {name}\n", 1)[1], maxsplit=1)[0]
@@ -152,15 +157,12 @@ class WorkflowStepTest(unittest.TestCase):
         (output / "candidate.patch").write_text(PATCH)
         (output / "agent-result.json").write_text(json.dumps({"classification": classification,
             "summary": "Failure", "evidence": ["Job log"], "failure_signature": "a distinctive error message"}))
+        (self.root / "original-upgrade.log").write_text(SINGLE_FAILURE)
         return output
 
     def test_only_single_it_failures_reach_diagnosis(self):
         self.tool("gh", '#!/bin/sh\n[ "$2" = "--allow-escape-sequences" ] || exit 1\ncat "$RUNNER_TEMP/original.log"\n')
-        single = ("• [FAILED] [10.000 seconds]\nOperator [It] reconciles instances\n"
-                  "  [FAILED] earlier attempt\n  << Timeline\n"
-                  "  [FAILED] expected pod to be running\n  got Pending\n  In [It] at: example.go:42\n"
-                  "Summarizing 1 Failure:\n  [FAIL] Operator [It] reconciles instances\n"
-                  "FAIL! -- 0 Passed | 1 Failed | 0 Pending\n")
+        single = SINGLE_FAILURE
         for text, expected in ((single, "true"), (single.replace("[It]", "[BeforeEach]"), "false"),
                                (single.replace("1 Fail", "5 Fail"), "false"), ("unknown", "false")):
             (self.root / "step-output").unlink(missing_ok=True)
@@ -170,7 +172,7 @@ class WorkflowStepTest(unittest.TestCase):
             self.assertEqual((self.root / "step-output").read_text(), f"supported={expected}\n")
             if expected == "true":
                 self.assertEqual((self.root / "upgrade-preflight.txt").read_text(),
-                                 "expected pod to be running\n  got Pending\n")
+                                 "a distinctive error message\n  got Pending\n")
 
     def test_single_output_is_scanned_and_staged(self):
         output = self.output()
@@ -179,6 +181,22 @@ class WorkflowStepTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual((self.root / "candidate/candidate.patch").read_bytes(), (output / "candidate.patch").read_bytes())
         self.assertIn("eligible=true\n", (self.root / "step-output").read_text())
+
+    def test_retry_keeps_original_signature_and_updated_summary(self):
+        output = self.output()
+        self.tool("fullsend", '#!/bin/sh\ncat\n')
+        previous = self.root / "previous"
+        previous.mkdir()
+        result = output / "agent-result.json"
+        result.rename(previous / result.name)
+        retry = json.loads((previous / result.name).read_text())
+        retry.update(summary="Revised fix", failure_signature="Timed out after 900.003s.")
+        result.write_text(json.dumps(retry))
+        step = self.run_step("Extract eligible candidate", UPGRADE_FAILED_TESTS="TestMerge")
+        self.assertEqual(step.returncode, 0, step.stderr)
+        staged = json.loads((self.root / "candidate/agent-result.json").read_text())
+        self.assertEqual(staged["failure_signature"], "a distinctive error message")
+        self.assertEqual(staged["summary"], "Revised fix")
 
     def test_secret_scanner_changes_stop_the_handoff(self):
         self.output()
